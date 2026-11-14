@@ -1,0 +1,11 @@
+date,provider,model,cost_usd,token_type
+2026-11-10,anthropic,claude-sonnet-5-5,0.2,uncached_input_tokens
+2026-11-10,anthropic,claude-sonnet-5-5,0.008,cache_read_input_tokens
+2026-11-10,anthropic,claude-sonnet-5-5,0.025,cache_creation.ephemeral_5m_input_tokens
+2026-11-10,anthropic,claude-sonnet-5-5,0.24,output_tokens
+2026-11-10,anthropic,claude-haiku-5-5,0.06,uncached_input_tokens
+2026-11-10,anthropic,claude-haiku-5-5,0.0015,cache_read_input_tokens
+2026-11-10,anthropic,claude-haiku-5-5,0.0885,output_tokens
+2026-11-10,anthropic,claude-opus-5-5,0.05,uncached_input_tokens
+2026-11-10,anthropic,claude-opus-5-5,0.1,output_tokens
+2026-11-10,anthropic,,0.03,web_search

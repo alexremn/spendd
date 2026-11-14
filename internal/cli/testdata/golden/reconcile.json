@@ -1,0 +1,74 @@
+{
+  "schema_version": "spendd/v1alpha1",
+  "kind": "reconciliation",
+  "billing": {
+    "format": "anthropic-cost-report",
+    "providers": [
+      "anthropic"
+    ],
+    "days": [
+      "2026-11-10",
+      "2026-11-11"
+    ]
+  },
+  "pricing": {
+    "table_version": "2026-11-14",
+    "currency": "USD"
+  },
+  "totals": {
+    "billed_usd": "0.773",
+    "attributed_usd": "0.4195",
+    "unattributed_usd": "0.3535",
+    "coverage": "0.5427",
+    "other_usd": "0.03",
+    "out_of_scope_usd": "0.294",
+    "unpriced_tokens": 0
+  },
+  "rows": [
+    {
+      "day": "2026-11-10",
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "billed_usd": "0.15",
+      "attributed_usd": "0.0465",
+      "unattributed_usd": "0.1035",
+      "coverage": "0.3100",
+      "status": "under_attributed",
+      "unpriced_tokens": 0
+    },
+    {
+      "day": "2026-11-10",
+      "provider": "anthropic",
+      "model": "claude-opus-5-5",
+      "billed_usd": "0.15",
+      "attributed_usd": "0",
+      "unattributed_usd": "0.15",
+      "coverage": "0.0000",
+      "status": "no_telemetry",
+      "unpriced_tokens": 0
+    },
+    {
+      "day": "2026-11-10",
+      "provider": "anthropic",
+      "model": "claude-sonnet-5-5",
+      "billed_usd": "0.473",
+      "attributed_usd": "0.373",
+      "unattributed_usd": "0.1",
+      "coverage": "0.7886",
+      "status": "under_attributed",
+      "unpriced_tokens": 0
+    }
+  ],
+  "other": [
+    {
+      "day": "2026-11-10",
+      "provider": "anthropic",
+      "kind": "web_search",
+      "cost_usd": "0.03"
+    }
+  ],
+  "warnings": [
+    "$0.294 of priced telemetry cost is for providers or days the billing export does not cover; it was not reconciled",
+    "UNPRICED groq/llama-3.3-70b-versatile: 460000 tokens have no cost (no price entry); add the model with --prices"
+  ]
+}

@@ -33,11 +33,16 @@ was written, so the layout follows the fallback in the brief; `teams.yaml` is is
 
 ## Privacy invariant
 
-**Prompt and completion content is never accessed, copied, logged or written.** `source` copies
-only the keys listed in `source/keys.go` out of each span or data point; span events, links, log
-records and every other attribute are dropped with the decoded payload. `/v1/logs` bodies are
-drained without being parsed. A canary test feeds content attributes through every output format
-and asserts the canary string never appears.
+**Prompt and completion content is never copied, logged or written.** `source` extracts only the
+keys listed in `source/keys.go` from each span or data point; every other span attribute, span
+events and links are dropped with the decoded payload. Log payloads are discarded without being
+decoded, on both the file and the HTTP path. Decoder errors are replaced by fixed messages because
+they can quote payload bytes. A canary test feeds content-bearing fields through every output
+format and asserts the canary string never appears.
+
+One exception to "only allowlisted keys", stated precisely: for token *metric* data points, all
+attribute keys and values of the point and its resource are hashed into an opaque series
+identity. Only the hash is kept; it is never printed. Metric attributes carry no message content.
 
 ## Semantic conventions
 
@@ -90,14 +95,25 @@ attempts without usage cost nothing.
 
 **Metrics**
 
+- A series is one metric + resource + scope + attribute set (two pods are two series).
 - Delta points: re-delivered points (same series, start, time) are dropped, the rest summed.
-- Cumulative points: converted to deltas per series; a new start time or a decreasing value is a reset.
-- Per service, one metric family only, in the preference order above.
+- Cumulative points: converted to deltas per series; a new start time or a decreasing value is a
+  reset. The first observed value is counted in full on its day; if the series started on an
+  earlier day (or reports no start) that value may include older usage, and a warning says so.
+- Old and new metric generations are never added together: per service and class (inference,
+  embeddings), deprecated `gen_ai.client.token.usage` points are ignored when current-generation
+  points exist. A service that mixes generations across classes keeps both.
+- Metrics cannot be de-duplicated the way spans can: if two instrumentation layers both emit
+  token metrics for the same call, both are counted. Prefer spans where they are complete.
 
 **Never both.** `--count-from auto` (default) picks one signal *per service*
 (`service.name`, `service.namespace`, `k8s.namespace.name`, environment): spans if the service has
 countable spans, otherwise metrics. `spans` / `metrics` force one signal for everything. The signal
 used is recorded on every row.
+
+**Sampling cross-check.** Spans are often sampled; metrics are not. In `auto` mode the metrics of
+a span-counted service are not counted, but they are compared: if span and metric token totals
+differ by more than 5%, a warning names both numbers and suggests `--count-from metrics`.
 
 **Billable token types.** Per the spec, input includes cached tokens and output includes reasoning,
 so they are split before pricing:
@@ -161,8 +177,15 @@ more pages concatenated) or a normalised CSV (`date,provider,model,cost_usd[,tok
 - Only token costs with a model are joined; other cost types (web search, code execution, …) are
   reported as a separate "not token-attributable" line.
 - Telemetry is filtered to the billing provider and to the days present in the export.
-- Join key: `(day UTC, model)`. `unattributed = billed − attributed`. Negative means telemetry
-  claims more than was billed (discounted tier, duplicate telemetry, or a stale price).
+- Join key: `(day UTC, provider, model)`, compared case-insensitively and otherwise exactly: a
+  dated snapshot in telemetry does not join an undated model in the bill, it shows up as a
+  `not_billed` / `no_telemetry` pair.
+- `unattributed = billed − attributed`. Negative means telemetry claims more than was billed
+  (discounted tier, duplicate telemetry, or a stale price).
+- Status per row: `matched` (within 1% of billed), `under_attributed`, `over_attributed`,
+  `no_telemetry`, `unpriced` (billed, telemetry seen, none of it priced), `not_billed`.
+- An export whose last page says `has_more: true` is reconciled as far as it goes, with a warning.
+- Analysis warnings are carried into the report.
 
 ## Outputs
 

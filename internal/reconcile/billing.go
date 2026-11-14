@@ -1,0 +1,310 @@
+// Package reconcile compares the cost telemetry explains with what a provider billed.
+package reconcile
+
+import (
+	"bytes"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Billing export formats.
+const (
+	FormatAuto      = "auto"
+	FormatAnthropic = "anthropic-cost-report"
+	FormatCSV       = "csv"
+)
+
+// KindTokens marks a token cost of a named model. Only these lines are joined with telemetry.
+const KindTokens = "tokens"
+
+// Line is one billed amount.
+type Line struct {
+	Day      string   // YYYY-MM-DD, UTC
+	Provider string   // gen_ai.provider.name value, e.g. "anthropic"
+	Model    string   // "" when the cost cannot be attributed to a model
+	Kind     string   // KindTokens for token costs with a model; otherwise the provider's cost type
+	Cost     *big.Rat // USD
+}
+
+// Export is a parsed billing export.
+type Export struct {
+	Format string
+	Lines  []Line
+	Days   []string // every day the export covers, including days with no cost; sorted, unique
+	// Incomplete is set when the last page of a paginated export says more pages exist.
+	Incomplete bool
+}
+
+// Parse reads a billing export. With FormatAuto a JSON object is read as an Anthropic cost
+// report and anything else as CSV.
+func Parse(data []byte, format string) (*Export, error) {
+	if format == FormatAuto {
+		format = FormatCSV
+		if t := bytes.TrimLeft(data, " \t\r\n"); len(t) > 0 && t[0] == '{' {
+			format = FormatAnthropic
+		}
+	}
+	var exp *Export
+	var err error
+	switch format {
+	case FormatAnthropic:
+		exp, err = parseCostReport(data)
+	case FormatCSV:
+		exp, err = parseCSV(data)
+	default:
+		return nil, fmt.Errorf("unknown billing format %s (want %s, %s or %s)", quote(format), FormatAuto, FormatAnthropic, FormatCSV)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", format, err)
+	}
+	// An export that covers nothing would silently put all telemetry out of scope.
+	if len(exp.Days) == 0 {
+		return nil, fmt.Errorf("%s: the export covers no days", format)
+	}
+	return exp, nil
+}
+
+// One page of GET /v1/organizations/cost_report. Unknown fields are ignored: the API adds them.
+type costReportPage struct {
+	Data    *[]costBucket `json:"data"`
+	HasMore bool          `json:"has_more"`
+}
+
+type costBucket struct {
+	StartingAt string       `json:"starting_at"`
+	EndingAt   string       `json:"ending_at"`
+	Results    []costResult `json:"results"`
+}
+
+type costResult struct {
+	Amount   string  `json:"amount"`
+	Currency string  `json:"currency"`
+	CostType *string `json:"cost_type"`
+	Model    *string `json:"model"`
+}
+
+func parseCostReport(data []byte) (*Export, error) {
+	exp := &Export{Format: FormatAnthropic}
+	seen := map[string]bool{}
+	grouped := false
+	dec := json.NewDecoder(bytes.NewReader(data))
+	for n := 1; ; n++ {
+		var p costReportPage
+		err := dec.Decode(&p)
+		if errors.Is(err, io.EOF) {
+			if n == 1 {
+				return nil, errors.New("empty file: no cost report pages")
+			}
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("page %d: %w", n, err)
+		}
+		if p.Data == nil {
+			return nil, fmt.Errorf("page %d: no \"data\" array; not a cost report response", n)
+		}
+		for _, b := range *p.Data {
+			g, err := exp.addBucket(b, seen)
+			if err != nil {
+				return nil, fmt.Errorf("page %d: %w", n, err)
+			}
+			grouped = grouped || g
+		}
+		exp.Incomplete = p.HasMore
+	}
+	if len(exp.Lines) > 0 && !grouped {
+		return nil, errors.New("no result has a cost_type: re-export with group_by[]=description, without it costs cannot be matched by model")
+	}
+	sort.Strings(exp.Days)
+	return exp, nil
+}
+
+// addBucket adds one daily bucket and reports whether any of its results carries a cost type.
+func (e *Export) addBucket(b costBucket, seen map[string]bool) (grouped bool, err error) {
+	day, err := bucketDay(b)
+	if err != nil {
+		return false, err
+	}
+	if seen[day] {
+		return false, fmt.Errorf("day %s appears in two buckets; overlapping exports would double the bill", day)
+	}
+	seen[day] = true
+	e.Days = append(e.Days, day)
+	for i, r := range b.Results {
+		l, err := costLine(day, r)
+		if err != nil {
+			return false, fmt.Errorf("%s result %d: %w", day, i+1, err)
+		}
+		e.Lines = append(e.Lines, l)
+		grouped = grouped || deref(r.CostType) != ""
+	}
+	return grouped, nil
+}
+
+// bucketDay returns the UTC day a bucket covers. Anything but exactly one UTC day cannot be
+// joined with telemetry days.
+func bucketDay(b costBucket) (string, error) {
+	start, err := time.Parse(time.RFC3339, b.StartingAt)
+	if err != nil {
+		return "", fmt.Errorf("bucket starting_at %s is not an RFC 3339 time", quote(b.StartingAt))
+	}
+	end, err := time.Parse(time.RFC3339, b.EndingAt)
+	if err != nil {
+		return "", fmt.Errorf("bucket ending_at %s is not an RFC 3339 time", quote(b.EndingAt))
+	}
+	start = start.UTC()
+	midnight := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.UTC)
+	if !start.Equal(midnight) || end.Sub(start) != 24*time.Hour {
+		return "", fmt.Errorf("bucket %s .. %s is not one UTC day; want daily buckets", quote(b.StartingAt), quote(b.EndingAt))
+	}
+	return start.Format(time.DateOnly), nil
+}
+
+var hundred = big.NewRat(100, 1)
+
+func costLine(day string, r costResult) (Line, error) {
+	if r.Currency != "USD" {
+		return Line{}, fmt.Errorf("currency %s: only USD is supported", quote(r.Currency))
+	}
+	cents, err := parseAmount(r.Amount)
+	if err != nil {
+		return Line{}, err
+	}
+	// The API reports amounts in cents: "123.45" USD is $1.2345.
+	l := Line{Day: day, Provider: "anthropic", Cost: cents.Quo(cents, hundred)}
+	costType, model := deref(r.CostType), normalize(deref(r.Model))
+	switch {
+	case costType == "":
+		l.Kind = "ungrouped"
+	case costType == KindTokens && model != "":
+		l.Kind, l.Model = KindTokens, model
+	case costType == KindTokens:
+		l.Kind = KindTokens + " (no model)"
+	default:
+		l.Kind = costType
+	}
+	return l, nil
+}
+
+// requiredColumns of spendd's normalised billing CSV; token_type is also allowed and ignored.
+var requiredColumns = []string{"date", "provider", "model", "cost_usd"}
+
+func parseCSV(data []byte) (*Export, error) {
+	r := csv.NewReader(bytes.NewReader(data))
+	header, err := r.Read()
+	if errors.Is(err, io.EOF) {
+		return nil, errors.New("empty file: want a header row date,provider,model,cost_usd[,token_type]")
+	}
+	if err != nil {
+		return nil, err
+	}
+	col, err := csvHeader(header)
+	if err != nil {
+		return nil, fmt.Errorf("header: %w", err)
+	}
+	exp := &Export{Format: FormatCSV}
+	days := map[string]bool{}
+	for {
+		rec, err := r.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		l, err := csvLine(rec, col)
+		if err != nil {
+			line, _ := r.FieldPos(0)
+			return nil, fmt.Errorf("line %d: %w", line, err)
+		}
+		exp.Lines = append(exp.Lines, l)
+		if !days[l.Day] {
+			days[l.Day] = true
+			exp.Days = append(exp.Days, l.Day)
+		}
+	}
+	sort.Strings(exp.Days)
+	return exp, nil
+}
+
+// csvHeader maps column names (case-insensitive, any order) to their index.
+func csvHeader(header []string) (map[string]int, error) {
+	col := map[string]int{}
+	for i, h := range header {
+		name := normalize(h)
+		if name != "token_type" && !slices.Contains(requiredColumns, name) {
+			return nil, fmt.Errorf("unknown column %s (want date, provider, model, cost_usd, optionally token_type)", quote(h))
+		}
+		if _, dup := col[name]; dup {
+			return nil, fmt.Errorf("column %s appears twice", quote(name))
+		}
+		col[name] = i
+	}
+	for _, name := range requiredColumns {
+		if _, ok := col[name]; !ok {
+			return nil, fmt.Errorf("missing required column %q", name)
+		}
+	}
+	return col, nil
+}
+
+func csvLine(rec []string, col map[string]int) (Line, error) {
+	field := func(name string) string { return strings.TrimSpace(rec[col[name]]) }
+	day := field("date")
+	if _, err := time.Parse(time.DateOnly, day); err != nil {
+		return Line{}, fmt.Errorf("date %s is not YYYY-MM-DD", quote(day))
+	}
+	provider := normalize(field("provider"))
+	if provider == "" {
+		return Line{}, errors.New("provider is empty")
+	}
+	cost, err := parseAmount(field("cost_usd"))
+	if err != nil {
+		return Line{}, fmt.Errorf("cost_usd: %w", err)
+	}
+	l := Line{Day: day, Provider: provider, Kind: "other", Cost: cost}
+	if m := normalize(field("model")); m != "" {
+		l.Model, l.Kind = m, KindTokens
+	}
+	return l, nil
+}
+
+var amountPattern = regexp.MustCompile(`^-?\d+(\.\d+)?$`)
+
+// parseAmount parses a plain decimal exactly. Unlike prices, billed amounts may be negative:
+// credits.
+func parseAmount(s string) (*big.Rat, error) {
+	if !amountPattern.MatchString(s) {
+		return nil, fmt.Errorf("amount %s is not a plain decimal", quote(s))
+	}
+	r, _ := new(big.Rat).SetString(s) // the pattern guarantees a valid decimal
+	return r, nil
+}
+
+// quote renders an untrusted value for an error message: escaped and bounded.
+func quote(s string) string {
+	const limit = 40
+	if len(s) > limit {
+		s = s[:limit] + "..."
+	}
+	return strconv.Quote(s)
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func normalize(s string) string { return strings.ToLower(strings.TrimSpace(s)) }

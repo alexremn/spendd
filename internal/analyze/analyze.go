@@ -164,6 +164,9 @@ func Run(b *source.Batch, opts Options) (*Result, error) {
 			return nil, err
 		}
 	}
+	if opts.CountFrom == CountAuto {
+		checkSampling(spans, b.Points, spanServices, warn)
+	}
 
 	res.Rows = price(agg, opts, warn)
 	if c.ExclusiveTotals > 0 {

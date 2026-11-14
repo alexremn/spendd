@@ -1,0 +1,11 @@
+TEAM          SERVICE        MODEL          TOKEN TYPE  TOKENS  COST (USD)
+(unassigned)  support-agent  gpt-6.1-terra  input        8,000      0.0080
+(unassigned)  support-agent  gpt-6.1-terra  cache_read   4,000      0.0002
+(unassigned)  support-agent  gpt-6.1-terra  output       1,500      0.0075
+TOTAL                                                   13,500      0.0157
+
+Window:     2026-11-12T14:00:06Z .. 2026-11-12T14:00:06Z (UTC)
+Unassigned: $0.0157 (100.0%) matched no team
+Counted:    1 spans counted · 4 agent/aggregate spans skipped · 1 wrapper spans skipped
+Semconv:    https://opentelemetry.io/schemas/gen-ai-dev/1.42.0-dev @ e6658f14c9d9
+Prices:     table 2026-11-14, USD list prices

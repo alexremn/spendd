@@ -1,0 +1,121 @@
+{
+  "schema_version": "spendd/v1alpha1",
+  "kind": "analysis",
+  "semconv": {
+    "repository": "https://github.com/open-telemetry/semantic-conventions-genai",
+    "ref": "e6658f14c9d9ea0760825f029cb82e7673f48fab",
+    "schema_url": "https://opentelemetry.io/schemas/gen-ai-dev/1.42.0-dev",
+    "stability": "development",
+    "deprecated_names_accepted": [
+      "gen_ai.system",
+      "gen_ai.usage.prompt_tokens",
+      "gen_ai.usage.completion_tokens",
+      "gen_ai.usage.cache_creation.input_tokens",
+      "deployment.environment",
+      "gen_ai.client.token.usage"
+    ]
+  },
+  "pricing": {
+    "table_version": "2026-11-14",
+    "currency": "USD",
+    "unit": "per_1m_tokens"
+  },
+  "window": {
+    "start": "2026-11-12T10:00:04Z",
+    "end": "2026-11-12T10:01:50Z"
+  },
+  "totals": {
+    "tokens": 119000,
+    "cost_usd": "0.053",
+    "unpriced_tokens": 0,
+    "unassigned_cost_usd": "0.053"
+  },
+  "counting": {
+    "spans_seen": 19,
+    "usage_spans": 3,
+    "spans_counted": 3,
+    "duplicate_spans": 4,
+    "aggregate_spans": 0,
+    "wrapper_spans": 0,
+    "duplicate_responses": 0,
+    "spans_not_selected": 0,
+    "invalid_spans": 0,
+    "deprecated_spans": 0,
+    "points_seen": 0,
+    "points_counted": 0,
+    "duplicate_points": 0,
+    "points_not_selected": 0,
+    "invalid_points": 0,
+    "deprecated_points": 0,
+    "exclusive_totals": 0,
+    "log_payloads": 0,
+    "unknown_payloads": 0
+  },
+  "rows": [
+    {
+      "day": "2026-11-12",
+      "team": "(unassigned)",
+      "service": "chat-api",
+      "service_namespace": "",
+      "k8s_namespace": "assist",
+      "environment": "prod",
+      "provider": "anthropic",
+      "model": "claude-sonnet-5-5",
+      "token_type": "input",
+      "tokens": 16000,
+      "cost_usd": "0.032",
+      "unpriced": false,
+      "price_ref": "anthropic/claude-sonnet-5-5",
+      "signal": "spans"
+    },
+    {
+      "day": "2026-11-12",
+      "team": "(unassigned)",
+      "service": "chat-api",
+      "service_namespace": "",
+      "k8s_namespace": "assist",
+      "environment": "prod",
+      "provider": "anthropic",
+      "model": "claude-sonnet-5-5",
+      "token_type": "output",
+      "tokens": 1000,
+      "cost_usd": "0.01",
+      "unpriced": false,
+      "price_ref": "anthropic/claude-sonnet-5-5",
+      "signal": "spans"
+    },
+    {
+      "day": "2026-11-12",
+      "team": "(unassigned)",
+      "service": "ingest-worker",
+      "service_namespace": "",
+      "k8s_namespace": "ingest",
+      "environment": "prod",
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "token_type": "input",
+      "tokens": 100000,
+      "cost_usd": "0.01",
+      "unpriced": false,
+      "price_ref": "anthropic/claude-haiku-5-5",
+      "signal": "spans"
+    },
+    {
+      "day": "2026-11-12",
+      "team": "(unassigned)",
+      "service": "ingest-worker",
+      "service_namespace": "",
+      "k8s_namespace": "ingest",
+      "environment": "prod",
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "token_type": "output",
+      "tokens": 2000,
+      "cost_usd": "0.001",
+      "unpriced": false,
+      "price_ref": "anthropic/claude-haiku-5-5",
+      "signal": "spans"
+    }
+  ],
+  "warnings": []
+}

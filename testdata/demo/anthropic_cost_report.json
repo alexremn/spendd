@@ -1,0 +1,27 @@
+{
+  "data": [
+    {
+      "starting_at": "2026-11-10T00:00:00Z",
+      "ending_at": "2026-11-11T00:00:00Z",
+      "results": [
+        {"amount": "20.0", "context_window": "0-200k", "cost_type": "tokens", "currency": "USD", "description": "Claude Sonnet 5.5 Usage - Input Tokens", "inference_geo": "global", "model": "claude-sonnet-5-5", "service_tier": "standard", "speed": "standard", "token_type": "uncached_input_tokens", "workspace_id": "wrkspc_01DEMO00000000000000000000"},
+        {"amount": "0.8", "context_window": "0-200k", "cost_type": "tokens", "currency": "USD", "description": "Claude Sonnet 5.5 Usage - Input Tokens, Cache Read", "inference_geo": "global", "model": "claude-sonnet-5-5", "service_tier": "standard", "speed": "standard", "token_type": "cache_read_input_tokens", "workspace_id": "wrkspc_01DEMO00000000000000000000"},
+        {"amount": "2.5", "context_window": "0-200k", "cost_type": "tokens", "currency": "USD", "description": "Claude Sonnet 5.5 Usage - Input Tokens, Cache Write 5m", "inference_geo": "global", "model": "claude-sonnet-5-5", "service_tier": "standard", "speed": "standard", "token_type": "cache_creation.ephemeral_5m_input_tokens", "workspace_id": "wrkspc_01DEMO00000000000000000000"},
+        {"amount": "24.0", "context_window": "0-200k", "cost_type": "tokens", "currency": "USD", "description": "Claude Sonnet 5.5 Usage - Output Tokens", "inference_geo": "global", "model": "claude-sonnet-5-5", "service_tier": "standard", "speed": "standard", "token_type": "output_tokens", "workspace_id": "wrkspc_01DEMO00000000000000000000"},
+        {"amount": "6.0", "context_window": "0-200k", "cost_type": "tokens", "currency": "USD", "description": "Claude Haiku 5.5 Usage - Input Tokens", "inference_geo": "global", "model": "claude-haiku-5-5", "service_tier": "standard", "speed": "standard", "token_type": "uncached_input_tokens", "workspace_id": "wrkspc_01DEMO00000000000000000000"},
+        {"amount": "0.15", "context_window": "0-200k", "cost_type": "tokens", "currency": "USD", "description": "Claude Haiku 5.5 Usage - Input Tokens, Cache Read", "inference_geo": "global", "model": "claude-haiku-5-5", "service_tier": "standard", "speed": "standard", "token_type": "cache_read_input_tokens", "workspace_id": "wrkspc_01DEMO00000000000000000000"},
+        {"amount": "8.85", "context_window": "0-200k", "cost_type": "tokens", "currency": "USD", "description": "Claude Haiku 5.5 Usage - Output Tokens", "inference_geo": "global", "model": "claude-haiku-5-5", "service_tier": "standard", "speed": "standard", "token_type": "output_tokens", "workspace_id": "wrkspc_01DEMO00000000000000000000"},
+        {"amount": "5.0", "context_window": "0-200k", "cost_type": "tokens", "currency": "USD", "description": "Claude Opus 5.5 Usage - Input Tokens", "inference_geo": "global", "model": "claude-opus-5-5", "service_tier": "standard", "speed": "standard", "token_type": "uncached_input_tokens", "workspace_id": "wrkspc_01DEMO00000000000000000000"},
+        {"amount": "10.0", "context_window": "0-200k", "cost_type": "tokens", "currency": "USD", "description": "Claude Opus 5.5 Usage - Output Tokens", "inference_geo": "global", "model": "claude-opus-5-5", "service_tier": "standard", "speed": "standard", "token_type": "output_tokens", "workspace_id": "wrkspc_01DEMO00000000000000000000"},
+        {"amount": "3.0", "context_window": null, "cost_type": "web_search", "currency": "USD", "description": "Web Search Usage", "inference_geo": null, "model": null, "service_tier": null, "speed": null, "token_type": null, "workspace_id": "wrkspc_01DEMO00000000000000000000"}
+      ]
+    },
+    {
+      "starting_at": "2026-11-11T00:00:00Z",
+      "ending_at": "2026-11-12T00:00:00Z",
+      "results": []
+    }
+  ],
+  "has_more": false,
+  "next_page": null
+}

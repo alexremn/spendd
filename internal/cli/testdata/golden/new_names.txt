@@ -1,0 +1,17 @@
+TEAM          SERVICE        MODEL              TOKEN TYPE   TOKENS  COST (USD)
+(unassigned)  assistant-api  claude-sonnet-5-5  input        25,000      0.0500
+(unassigned)  assistant-api  claude-sonnet-5-5  cache_read   20,000      0.0020
+(unassigned)  assistant-api  claude-sonnet-5-5  cache_write   5,000      0.0125
+(unassigned)  assistant-api  claude-sonnet-5-5  output        4,000      0.0400
+(unassigned)  assistant-api  claude-sonnet-5-5  reasoning     2,000      0.0200
+(unassigned)  assistant-api  gpt-6.1-sol        input        24,000      0.0480
+(unassigned)  assistant-api  gpt-6.1-sol        cache_read   10,000      0.0010
+(unassigned)  assistant-api  gpt-6.1-sol        output        2,500      0.0250
+(unassigned)  assistant-api  gpt-6.1-sol        reasoning     1,000      0.0100
+TOTAL                                                        93,500      0.2085
+
+Window:     2026-11-12T09:00:00Z .. 2026-11-12T09:02:00Z (UTC)
+Unassigned: $0.2085 (100.0%) matched no team
+Counted:    3 spans counted
+Semconv:    https://opentelemetry.io/schemas/gen-ai-dev/1.42.0-dev @ e6658f14c9d9
+Prices:     table 2026-11-14, USD list prices

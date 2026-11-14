@@ -77,7 +77,8 @@ func Table(w io.Writer, r *analyze.Result, dims []Dimension) error {
 		for i, d := range dims {
 			values[i] = dimensions[d](row)
 		}
-		k := strings.Join(values, "\x00")
+		// Quoted, so a separator inside an untrusted name cannot merge two groups.
+		k := fmt.Sprintf("%q", values)
 		g, ok := groups[k]
 		if !ok {
 			g = &group{values: values, cost: new(big.Rat)}
@@ -121,14 +122,8 @@ func Table(w io.Writer, r *analyze.Result, dims []Dimension) error {
 	grid := [][]string{header}
 	partial := false
 	for _, g := range sorted {
-		cost := money(g.cost)
-		switch {
-		case g.unpriced == g.tokens:
-			cost = "unpriced"
-		case g.unpriced > 0:
-			cost += " *"
-			partial = true
-		}
+		cost, marked := costCell(g.cost, g.unpriced, g.tokens)
+		partial = partial || marked
 		line := append(append([]string{}, g.values...), integer(g.tokens), cost)
 		for i := range dims {
 			if line[i] == "" {
@@ -141,18 +136,32 @@ func Table(w io.Writer, r *analyze.Result, dims []Dimension) error {
 	total := make([]string, len(dims)+2)
 	total[0] = "TOTAL"
 	total[len(dims)] = integer(t.Tokens)
-	total[len(dims)+1] = money(t.Cost)
+	cost, marked := costCell(t.Cost, t.UnpricedTokens, t.Tokens)
+	total[len(dims)+1] = cost
+	partial = partial || marked
 	grid = append(grid, total)
 
 	var b strings.Builder
 	writeGrid(&b, grid, len(dims))
 	if partial {
-		b.WriteString("* excludes unpriced tokens in this group\n")
+		b.WriteString("* excludes unpriced tokens\n")
 	}
 	b.WriteString("\n")
 	writeSummary(&b, r, t)
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// costCell renders the cost of tokens of which unpriced have no price. A cost that leaves
+// tokens out is marked, and a cost of nothing but unpriced tokens never reads as zero.
+func costCell(cost *big.Rat, unpriced, tokens int64) (cell string, marked bool) {
+	switch {
+	case tokens > 0 && unpriced == tokens:
+		return "unpriced", false
+	case unpriced > 0:
+		return money(cost) + " *", true
+	}
+	return money(cost), false
 }
 
 func writeSummary(b *strings.Builder, r *analyze.Result, t analyze.Totals) {

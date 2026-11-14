@@ -1,0 +1,25 @@
+TEAM          SERVICE        MODEL                    TOKEN TYPE      TOKENS  COST (USD)
+(unassigned)  lab-notebook   llama-3.3-70b-versatile  input          400,000    unpriced
+(unassigned)  lab-notebook   llama-3.3-70b-versatile  output          60,000    unpriced
+payments      checkout-api   claude-sonnet-5-5        input           80,000      0.1600
+payments      checkout-api   claude-sonnet-5-5        cache_read      80,000      0.0080
+payments      checkout-api   claude-sonnet-5-5        cache_write     10,000      0.0250
+payments      checkout-api   claude-sonnet-5-5        output          15,000      0.1500
+payments      checkout-api   claude-sonnet-5-5        reasoning        3,000      0.0300
+search        search-ranker  gpt-4o-mini-2024-07-18   input          500,000      0.0750
+search        search-ranker  gpt-4o-mini-2024-07-18   output          80,000      0.0480
+support       support-bot    gpt-6.1-sol              input           50,000      0.1000
+support       support-bot    gpt-6.1-sol              cache_read      10,000      0.0010
+support       support-bot    gpt-6.1-sol              output           5,500      0.0550
+support       support-bot    gpt-6.1-sol              reasoning        1,500      0.0150
+TOTAL                                                              1,295,000    0.6670 *
+* excludes unpriced tokens
+
+Window:     2026-11-10T10:00:03Z .. 2026-11-11T10:00:00Z (UTC)
+Unpriced:   460,000 tokens have no price and are NOT in the total
+Counted:    7 spans counted · 2 re-delivered spans dropped · 1 agent/aggregate spans skipped · 1 wrapper spans skipped · 1 records used deprecated names
+Semconv:    https://opentelemetry.io/schemas/gen-ai-dev/1.42.0-dev @ e6658f14c9d9
+Prices:     table 2026-11-14, USD list prices
+
+Warnings:
+  ! UNPRICED groq/llama-3.3-70b-versatile: 460000 tokens have no cost (no price entry); add the model with --prices

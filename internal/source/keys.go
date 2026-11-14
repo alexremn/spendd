@@ -1,8 +1,10 @@
 package source
 
-// The complete allowlist of attribute keys spendd reads. Anything not listed here is
-// never looked at; in particular no gen_ai.*.messages, gen_ai.prompt, gen_ai.completion,
-// gen_ai.system_instructions or tool call payloads.
+// The complete allowlist of attribute keys whose values spendd extracts and keeps; in
+// particular no gen_ai.*.messages, gen_ai.prompt, gen_ai.completion,
+// gen_ai.system_instructions or tool call payloads. The only other reading of attributes
+// is seriesID in metrics.go: token metric points and their resources are hashed whole
+// into an opaque series identity, and nothing but the hash is kept.
 const (
 	// Resource attributes.
 	keyServiceName       = "service.name"
@@ -17,6 +19,7 @@ const (
 	keyRequestModel  = "gen_ai.request.model"
 	keyResponseModel = "gen_ai.response.model"
 	keyResponseID    = "gen_ai.response.id"
+	keyTokenType     = "gen_ai.token.type" // only on the deprecated gen_ai.client.token.usage
 
 	keyInputTokens      = "gen_ai.usage.input_tokens"
 	keyOutputTokens     = "gen_ai.usage.output_tokens"

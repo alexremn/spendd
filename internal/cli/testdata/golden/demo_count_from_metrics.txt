@@ -1,0 +1,11 @@
+TEAM      SERVICE         MODEL              TOKEN TYPE   TOKENS  COST (USD)
+payments  checkout-api    claude-sonnet-5-5  input       170,000      0.3400
+support   support-digest  claude-haiku-5-5   input       250,000      0.0250
+support   support-digest  claude-haiku-5-5   cache_read  150,000      0.0015
+support   support-digest  claude-haiku-5-5   output       40,000      0.0200
+TOTAL                                                    610,000      0.3865
+
+Window:     2026-11-10T10:05:00Z .. 2026-11-10T11:02:00Z (UTC)
+Counted:    10 metric points counted · 2 re-delivered spans dropped · 1 agent/aggregate spans skipped · 1 wrapper spans skipped · 7 spans not used (metrics selected)
+Semconv:    https://opentelemetry.io/schemas/gen-ai-dev/1.42.0-dev @ e6658f14c9d9
+Prices:     table 2026-11-14, USD list prices

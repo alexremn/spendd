@@ -1,8 +1,10 @@
 // Package source reads OTLP telemetry and extracts the few fields spendd needs.
 //
-// Privacy invariant: only the attribute keys listed in keys.go are ever read from a
-// span or data point. Prompt and completion content, span events and log records are
-// never accessed, copied or stored.
+// Privacy invariant: only values of the attribute keys listed in keys.go are extracted
+// and kept. Token metric data points are the one exception to "not listed, not read":
+// every attribute key and value of the point and its resource is hashed into an opaque
+// series identity, and the keys and values themselves are never stored or printed. Span
+// attributes outside the allowlist, span events and log records are never read.
 package source
 
 import "time"
@@ -98,6 +100,9 @@ type Point struct {
 	Value      float64 // tokens: counter value or histogram sum
 	Cumulative bool
 	Deprecated bool
+	// Embeddings: the embeddings histogram, or a deprecated point of an embeddings
+	// operation. Metric families are preferred separately for embeddings and inference.
+	Embeddings bool
 }
 
 // Stats counts what was read, including what was dropped and why.
