@@ -2,3 +2,6 @@
 /coverage.out
 *.test
 .DS_Store
+/lab/.env
+/lab/.work/
+__pycache__/

@@ -1,0 +1,248 @@
+# Validation lab — plan
+
+Status: **waiting for OK**. Nothing here has called a paid API. Versions and library behaviour
+were checked against PyPI, registries and source on 2026-11-14; anything marked *unverified* is
+read from source but not yet run, and the preflight run settles it for a few cents.
+
+## What you are approving
+
+- **Spend:** about $3 expected, $8 if every call hits its limits, **$15 hard cap** enforced by the
+  traffic driver. One paid step per command; none runs without you.
+- **Provider:** Anthropic only. `claude-haiku-5-5` for most calls, `claude-sonnet-5-5` for contrast.
+- **Days:** traffic on three separate UTC dates, then up to a day for the bill to settle.
+- **Keys:** read only from `lab/.env` (gitignored). `SPENDD_LAB_API_KEY` goes to the services,
+  `SPENDD_LAB_ADMIN_KEY` only to the bill fetcher. Neither is printed, logged or committed.
+- **Outbound traffic:** `api.anthropic.com` only. Telemetry stays on the machine.
+
+## Services
+
+Seven service containers, a traffic driver and a Collector. Six services originate model calls;
+each isolates one hazard.
+
+| | `service.name` | Stack (exact versions) | Signals | Hazard it exercises |
+|---|---|---|---|---|
+| a | `invoice-summarizer` | `anthropic` 2.8.0, its built-in OTel tracing | spans | Baseline. One span per call, current attribute names, input reported *including* cache tokens. |
+| b | `support-rag` | `langchain-anthropic` 1.7.10, `langchain-core` 1.8.0, `opentelemetry-instrumentation-langchain` 0.63.0, `opentelemetry-instrumentation-anthropic` 0.63.0, `anthropic` 2.8.0 | spans, metrics | Framework and SDK both instrumented: a `ChatAnthropic.chat` span and the SDK's span carry usage for one call. Also whether OpenLLMetry's suppression of its own SDK-level span holds. |
+| c | `search-api` | `anthropic` 2.8.0 pointed at the gateway | spans | The caller in "two services, one call". Cost must land here. |
+| c | `llm-gateway` | LiteLLM `ghcr.io/berriai/litellm:v1.108.9`, `callbacks: ["otel"]`, metrics on | spans, metrics | The gateway: deprecated `gen_ai.system`, no cache attributes on its span, its own response id. Must be charged nothing. |
+| d | `research-agent` | `strands-agents` 1.65.0 with its Anthropic model, `anthropic` 2.8.0 | spans | Agent loop with tools, prompt caching and thinking: an `invoke_agent` parent carrying the *sum* of its turns, cache-read, cache-write and reasoning tokens. |
+| e | `legacy-batch` | `opentelemetry-instrumentation-anthropic` 0.47.5 (2025-10-24), `anthropic` 0.71.0 | spans, metrics | Deprecated names: `gen_ai.system`, `gen_ai.usage.prompt_tokens`, `gen_ai.usage.completion_tokens`, and cache keys spelled `cache_read_input_tokens`. |
+| e | `chat-frontend` | `opentelemetry-instrumentation-genai-anthropic` 1.3b0 (the official OTel package), `anthropic` 2.8.0 with built-in tracing off | spans at 10%, metrics at 100% | Sampled traces next to complete metrics. |
+
+Common to all Python services: Python 3.13 (`python:3.13-slim`, pinned by digest), `opentelemetry-sdk`
+and `opentelemetry-exporter-otlp-proto-http` 1.45.2 where the stack allows, OTLP/HTTP to the
+Collector. Each image is built from a lock file generated from these top-level pins and committed.
+
+Capture: `otel/opentelemetry-collector-contrib:0.165.0`, OTLP/HTTP receiver, one `file` exporter
+per signal, one directory per run day.
+
+Resource attributes and teams (`lab/teams.yaml`, three teams, a different match key each):
+
+| Service | `k8s.namespace.name` | `service.namespace` | environment | Team | Matched by |
+|---|---|---|---|---|---|
+| `invoice-summarizer` | `payments` | `finance` | `prod` | payments | `k8s.namespace.name` |
+| `legacy-batch` | `billing-batch` | `finance` | `prod`, sent as the old `deployment.environment` key | payments | `k8s.namespace.name` glob |
+| `support-rag` | `support` | `cx` | `prod` | support | `service.name` glob |
+| `chat-frontend` | `web` | `cx` | `staging` | support | `service.name` |
+| `search-api` | `search` | `cx` | `prod` | support | `service.name` |
+| `llm-gateway` | `gateway` | `platform` | `prod` | platform | `service.namespace` |
+| `research-agent` | `agents` | `platform` | `dev` | platform | `service.namespace` |
+
+`llm-gateway` and `search-api` are on different teams on purpose: if the gateway is charged, the
+platform total shows it.
+
+## Traffic
+
+The driver calls each service's `/run` endpoint; the service makes the provider call and returns
+only token counts. Prompts are synthetic and carry a canary string (see Privacy).
+
+| Scenario | Service | Model | Calls on a base day | Shape |
+|---|---|---|---|---|
+| summarize | a | haiku | 300 | ~1,400 in, ~150 out |
+| summarize | a | sonnet | 20 | same |
+| rag answer | b | haiku | 200 | 2,000-token cached prefix, ~100 fresh in, ~150 out |
+| rerank | c | haiku | 150 | ~600 in, ~100 out, through the gateway |
+| rerank | c | sonnet | 30 | same |
+| research | d | sonnet | 15 runs | 3,000-token cached prefix, 3 tools, 3 to 5 turns, thinking on |
+| research | d | haiku | 15 runs | same |
+| classify | e legacy | haiku | 200 | ~500 in, ~60 out, half with a cached prefix |
+| chat reply | e sampled | haiku | 500 | ~400 in, ~120 out |
+
+Day multipliers are 1.0, 0.6 and 1.4, so a day assigned to the wrong UTC date is visible.
+
+Expected spend at list price (Haiku 5.5 $0.10 / $0.50, Sonnet 5.5 $2 / $10 per 1M; cache read
+$0.01 / $0.10; 5-minute cache write $0.125 / $2.50):
+
+| | Haiku | Sonnet | Total |
+|---|---|---|---|
+| Base day | $0.20 | $0.64 | $0.84 |
+| Day 1 (×1.0) | | | $0.84 |
+| Day 2 (×0.6) | | | $0.50 |
+| Day 3 (×1.4) | | | $1.18 |
+| Preflight | | | under $0.05 |
+| **Three days** | | | **about $2.60** |
+| One repeat day after a fix | | | up to $1.20 |
+
+Worst case, with every call at `max_tokens` and every agent run at its turn limit: $7.80 for the
+three days. Most of the dollars are the Sonnet agent; most of the calls are Haiku.
+
+## Budget enforcement
+
+The driver is the only thing that starts work, and it counts from the usage each service returns.
+
+- A ledger file (`lab/.work/ledger.jsonl`) holds every call the lab ever made, preflight included.
+  Spend is recomputed from it at start, so the cap is cumulative across days and restarts.
+- Before each job the driver reserves its worst case (prompt size bound, `max_tokens`, turn limit,
+  priced at list with cache writes) and refuses to start if `spent + reserved > $15`.
+- `max_tokens` and the turn limit are sent by the driver in each request; services have no
+  defaults of their own to drift from.
+- A response without usage, or naming a model the lab has no price for, aborts the run: what
+  cannot be counted cannot be capped.
+- The driver refuses to start within 45 minutes of UTC midnight, and refuses a `DAY` whose UTC
+  date another day already used.
+
+Recommended second lock, yours to set: a $15 spend limit on the lab workspace in the Console.
+
+## Privacy and keys
+
+- Content capture is off in every library: the SDK's default `metadata_only`,
+  `TRACELOOP_TRACE_CONTENT=false` (OpenLLMetry defaults to **on**), LiteLLM
+  `turn_off_message_logging: true` (default **on**), Strands redaction via
+  `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_unredacted_attributes=` (default **unredacted**),
+  `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=NO_CONTENT`.
+- Every prompt, system prompt, tool argument and tool result contains a unique
+  `SPENDD-CANARY-…` string, and the model is asked to repeat one in its reply.
+- `make lab-check` fails if any canary, or any `sk-ant-` string, appears in the capture, the
+  ledger, the container logs or spendd's output. It runs after preflight and after every day; a
+  failure stops the lab.
+- Raw captures, bills and the ledger stay in `lab/.work/` (gitignored). Only sanitized fixtures
+  (trace, span, response, request, organization and workspace IDs replaced) and aggregates are
+  committed.
+
+## Billing source
+
+Decision: **add the Usage and Cost Analytics API as the primary bill, keep the legacy cost
+report as a cross-check.**
+
+| | Legacy `cost_report` | `analytics/cost` (beta, `analytics-usage-cost-2026-08-24`) |
+|---|---|---|
+| Status | legacy, raw HTTP only | current, in the SDKs |
+| Model and token type | parsed out of a `description` string | structured `model`, `cost_type`, `token_type` |
+| Amount | billed, cents | `amount` (after discounts) **and** `list_amount`, cents with six decimals |
+| Cache TTL, context window, tier | no | dimensions |
+| Granularity | daily | 1m, 1h, 1d |
+| Freshness | stops at the last UTC midnight | typically 4 hours, up to 24; `data_refreshed_at` says how far |
+
+`list_amount` next to `amount` separates "telemetry disagrees with the price list" from "the
+account has a discount", which the legacy report cannot. So `spendd reconcile` gets a second
+format, `anthropic-analytics-cost`; the existing adapter stays.
+
+`make lab-bill` saves, for the lab workspace and the run dates: `analytics/cost` by model, day,
+cost type and token type; `analytics/usage` by model and day (billed *tokens*, which separates a
+counting gap from a pricing gap); and the legacy `cost_report`. Every poll appends
+`data_refreshed_at` and the day totals to a poll log, which is how the lag gets measured.
+
+## What is measured
+
+Three independent numbers per day and model:
+
+| Source | Granularity | Role |
+|---|---|---|
+| Ledger: usage returned by the API to each service | call, service | ground truth for tokens, per service |
+| spendd on the capture, in `auto`, `spans` and `metrics` modes | service, model, day, token type | the thing under test |
+| Bill | model, day, token type | ground truth for dollars |
+
+Ledger against bill checks the lab itself. spendd against ledger shows which hazard breaks
+counting, per service. spendd against bill is the NEXT.md criterion.
+
+Pass, from NEXT.md: span-derived cost within about 10% of the bill per model and day, or spendd
+explains the gap; and the libraries emit `gen_ai.response.id`, cache and reasoning counts, and a
+usable `service.name` on both signals.
+
+## What I expect to break
+
+Read from library source, to be confirmed or refuted by the run:
+
+1. **Cache tokens priced as plain input, three ways.** OpenLLMetry 0.47.5 spells the keys
+   `gen_ai.usage.cache_read_input_tokens`; LiteLLM's span has no cache attributes at all; the
+   only token *metric* any of these libraries emits has just `input` and `output`. All three
+   report input including cache tokens, so spendd will over-attribute cached traffic.
+2. **The gateway's span is the innermost one**, so spendd takes its token record, which is the
+   one without the cache split, although the caller's span has it.
+3. **No library emits the token counters spendd reads first.** All of them still emit the
+   `gen_ai.client.token.usage` histogram that the pinned conventions removed.
+4. **Sampled service under-counts in `auto` mode** by about 90%, with a warning. Whether the
+   warning is enough, or `auto` should switch to metrics, is a decision the data should make.
+5. **Reasoning tokens** come only from the SDK and the official OTel package. Strands and
+   OpenLLMetry omit them. No cost impact, since they are priced as output.
+6. **Provider spelled `Anthropic`** by OpenLLMetry 0.47.5: priced correctly, but likely a
+   separate row from `anthropic` in reconciliation.
+7. **Strands emits deprecated and current token names on the same span**, and cache tokens under
+   two spellings at once. Expected to be fine: current names win.
+
+Not expected to break: agent parents, framework wrappers, charging the caller instead of the
+gateway.
+
+## Interfaces
+
+Every model-calling service is an HTTP server on port 8080 in the compose network.
+
+- `GET /healthz` → `200 {"service": "<service.name>"}`.
+- `POST /run` with `{"scenario", "model", "max_tokens", "max_turns", "seq", "canary"}` →
+  `200 {"calls": [{"model", "response_id", "usage": {"input_tokens", "output_tokens",
+  "cache_read_input_tokens", "cache_creation_input_tokens", "thinking_tokens"}}]}`, one entry per
+  provider call, token counts exactly as the API returned them (`input_tokens` excludes cache).
+  Never any prompt or completion text. Errors are `5xx {"error": "<type>"}` with no content.
+- `POST /selftest` emits one span named `lab.selftest` and makes no provider call.
+- `POST /flush` force-flushes spans and metrics and returns when the export finished.
+
+Layout:
+
+```
+lab/
+  PLAN.md  teams.yaml  compose.yaml  .env.example
+  services/<name>/{app.py, requirements.txt, requirements.lock, Dockerfile}
+  services/common/        shared HTTP shell, prompt builders with canaries
+  gateway/config.yaml     LiteLLM
+  collector/config.yaml
+  driver/                 plan.yaml, driver, ledger and budget, tests
+  tools/                  capture check, bill fetch, comparison, fixture sanitizer
+  .work/                  gitignored: capture/, bill/, ledger.jsonl, out/
+```
+
+## Targets and schedule
+
+| Target | Paid | What it does |
+|---|---|---|
+| `make lab-build` | no | Build images from the lock files. |
+| `make lab-test` | no | Driver and budget unit tests, compose and Collector config validation. |
+| `make lab-preflight` | yes, cents | One call per scenario and model, then `lab-check` and a first `analyze`. |
+| `make lab-run DAY=n` | yes | The day's traffic under the cap, then `lab-check`. |
+| `make lab-check` | no | Canary and key scan over capture, ledger, logs and output. |
+| `make lab-bill` | no | One poll of the three billing endpoints. |
+| `make lab-reconcile` | no | spendd in three modes against ledger and bill; writes the aggregates. |
+| `make lab-down` | no | Stop and remove the stack. |
+
+1. On OK: preflight, fix wiring, day 1.
+2. Days 2 and 3 on later UTC dates, one command each.
+3. Bill polls after each day; reconcile once day 3 is covered by `data_refreshed_at`.
+4. Fixes with fixtures from the real capture, then `docs/VALIDATION.md` and the NEXT.md verdict.
+
+## Decisions I made that you may want to reverse
+
+- **Strands for the agent**, not Pydantic AI. Strands puts summed usage on the parent span under
+  the standard names, which is the hazard in the brief; Pydantic AI 2.68 uses separate
+  `gen_ai.aggregated_usage.*` names by default, so it would pass without testing anything.
+- **Refusal fallbacks are off.** A fallback would serve a request with a different model through
+  the beta endpoint, which the instrumentations may not wrap, and would add unplanned bill rows.
+- **Server-side API tracing is out.** Anthropic can also export its own spans
+  (`service.name=claude-platform`), a third description of each call. It needs a public HTTPS
+  OTLP endpoint and an organization-level setting, so it is a separate decision.
+- **No mock provider anywhere**, including for wiring tests. The preflight is the wiring test.
+
+## Sources
+
+- Anthropic SDK tracing and span reference: `platform.claude.com/docs/en/manage-claude/opentelemetry/sdk`, `…/api/opentelemetry/spans` (conventions at commit `e57c543b`, 2026-09-24; spendd pins `e6658f14`, 81 commits later).
+- Usage and Cost Analytics API: `platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api`.
+- Versions: `pypi.org/pypi/<package>/json` for each package above; `github.com/BerriAI/litellm/releases/tag/v1.108.9`; `github.com/open-telemetry/opentelemetry-collector-contrib/releases`.
+- Library behaviour: `github.com/traceloop/openllmetry` (tags `v0.63.0`, `v0.47.5`), `github.com/open-telemetry/opentelemetry-python-genai`, `github.com/strands-agents/harness-sdk`, `github.com/langchain-ai/langchain`, `github.com/BerriAI/litellm` at `v1.108.9`.
