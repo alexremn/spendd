@@ -1,0 +1,6 @@
+# Top-level pins (lab/PLAN.md). Regenerate requirements.lock in Docker from lab/services/<service>:
+#   docker run --rm -v "$PWD:/w" -w /w python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 sh -c "pip install -r requirements.txt && pip freeze > requirements.lock && pip check"
+anthropic==2.8.0
+strands-agents[anthropic]==1.65.0
+opentelemetry-sdk==1.45.2
+opentelemetry-exporter-otlp-proto-http==1.45.2

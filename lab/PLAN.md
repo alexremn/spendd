@@ -6,8 +6,8 @@ read from source but not yet run, and the preflight run settles it for a few cen
 
 ## What you are approving
 
-- **Spend:** about $3 expected, $8 if every call hits its limits, **$15 hard cap** enforced by the
-  traffic driver. One paid step per command; none runs without you.
+- **Spend:** about $2.20 expected, $11.40 if every call hits every limit, **$15 hard cap** enforced
+  by the traffic driver. One paid step per command; none runs without you.
 - **Provider:** Anthropic only. `claude-haiku-5-5` for most calls, `claude-sonnet-5-5` for contrast.
 - **Days:** traffic on three separate UTC dates, then up to a day for the bill to settle.
 - **Keys:** read only from `lab/.env` (gitignored). `SPENDD_LAB_API_KEY` goes to the services,
@@ -25,13 +25,18 @@ each isolates one hazard.
 | b | `support-rag` | `langchain-anthropic` 1.7.10, `langchain-core` 1.8.0, `opentelemetry-instrumentation-langchain` 0.63.0, `opentelemetry-instrumentation-anthropic` 0.63.0, `anthropic` 2.8.0 | spans, metrics | Framework and SDK both instrumented: a `ChatAnthropic.chat` span and the SDK's span carry usage for one call. Also whether OpenLLMetry's suppression of its own SDK-level span holds. |
 | c | `search-api` | `anthropic` 2.8.0 pointed at the gateway | spans | The caller in "two services, one call". Cost must land here. |
 | c | `llm-gateway` | LiteLLM `ghcr.io/berriai/litellm:v1.108.9`, `callbacks: ["otel"]`, metrics on | spans, metrics | The gateway: deprecated `gen_ai.system`, no cache attributes on its span, its own response id. Must be charged nothing. |
-| d | `research-agent` | `strands-agents` 1.65.0 with its Anthropic model, `anthropic` 2.8.0 | spans | Agent loop with tools, prompt caching and thinking: an `invoke_agent` parent carrying the *sum* of its turns, cache-read, cache-write and reasoning tokens. |
+| d | `research-agent` | `strands-agents` 1.65.0 with its Anthropic model, `anthropic` 2.8.0 | spans, metrics | Agent loop with tools, prompt caching and thinking: an `invoke_agent` parent carrying the *sum* of its turns, cache-read, cache-write and reasoning tokens. |
 | e | `legacy-batch` | `opentelemetry-instrumentation-anthropic` 0.47.5 (2025-10-24), `anthropic` 0.71.0 | spans, metrics | Deprecated names: `gen_ai.system`, `gen_ai.usage.prompt_tokens`, `gen_ai.usage.completion_tokens`, and cache keys spelled `cache_read_input_tokens`. |
 | e | `chat-frontend` | `opentelemetry-instrumentation-genai-anthropic` 1.3b0 (the official OTel package), `anthropic` 2.8.0 with built-in tracing off | spans at 10%, metrics at 100% | Sampled traces next to complete metrics. |
 
 Common to all Python services: Python 3.13 (`python:3.13-slim`, pinned by digest), `opentelemetry-sdk`
-and `opentelemetry-exporter-otlp-proto-http` 1.45.2 where the stack allows, OTLP/HTTP to the
-Collector. Each image is built from a lock file generated from these top-level pins and committed.
+and `opentelemetry-exporter-otlp-proto-http` 1.45.2, OTLP/HTTP to the Collector. `legacy-batch` is
+the exception at 1.43.0: OpenLLMetry 0.47.5 imports a module that 1.44.0 removed. Each image is
+built from a committed lock file generated from these top-level pins.
+
+Thinking is on by default on both models and counts against `max_tokens`. The single-call
+services ask for low effort and get `max_tokens` 512 so that a reply survives it; the agent asks
+for medium effort so that reasoning tokens show up.
 
 Capture: `otel/opentelemetry-collector-contrib:0.165.0`, OTLP/HTTP receiver, one `file` exporter
 per signal, one directory per run day.
@@ -65,7 +70,8 @@ only token counts. Prompts are synthetic and carry a canary string (see Privacy)
 | rerank | c | sonnet | 30 | same |
 | research | d | sonnet | 15 runs | 3,000-token cached prefix, 3 tools, 3 to 5 turns, thinking on |
 | research | d | haiku | 15 runs | same |
-| classify | e legacy | haiku | 200 | ~500 in, ~60 out, half with a cached prefix |
+| classify | e legacy | haiku | 100 | ~500 in, ~60 out |
+| classify, cached | e legacy | haiku | 100 | 1,000-token cached prefix (the minimum is 512), ~100 fresh in, ~60 out |
 | chat reply | e sampled | haiku | 500 | ~400 in, ~120 out |
 
 Day multipliers are 1.0, 0.6 and 1.4, so a day assigned to the wrong UTC date is visible.
@@ -73,18 +79,19 @@ Day multipliers are 1.0, 0.6 and 1.4, so a day assigned to the wrong UTC date is
 Expected spend at list price (Haiku 5.5 $0.10 / $0.50, Sonnet 5.5 $2 / $10 per 1M; cache read
 $0.01 / $0.10; 5-minute cache write $0.125 / $2.50):
 
-| | Haiku | Sonnet | Total |
+| Run | Jobs | Expected | Worst case |
 |---|---|---|---|
-| Base day | $0.20 | $0.64 | $0.84 |
-| Day 1 (×1.0) | | | $0.84 |
-| Day 2 (×0.6) | | | $0.50 |
-| Day 3 (×1.4) | | | $1.18 |
-| Preflight | | | under $0.05 |
-| **Three days** | | | **about $2.60** |
-| One repeat day after a fix | | | up to $1.20 |
+| Preflight | 10 | $0.03 | $0.20 |
+| Day 1 (×1.0) | 1,430 | $0.72 | $3.74 |
+| Day 2 (×0.6) | 858 | $0.43 | $2.24 |
+| Day 3 (×1.4) | 2,002 | $1.01 | $5.23 |
+| **Three days with preflight** | | **$2.19** | **$11.41** |
 
-Worst case, with every call at `max_tokens` and every agent run at its turn limit: $7.80 for the
-three days. Most of the dollars are the Sonnet agent; most of the calls are Haiku.
+These are the driver's own dry-run figures (`python -m driver run --day n --dry-run`). The worst
+case prices every prompt at its size bound as a cache write, every reply at `max_tokens` and
+every agent run at its turn limit; it is what the driver reserves, not what it expects. Most of
+the dollars are the Sonnet agent; most of the calls are Haiku. A repeat day after a fix fits
+under the cap at expected cost; in the worst case the driver stops when the cap is reached.
 
 ## Budget enforcement
 
@@ -97,7 +104,21 @@ The driver is the only thing that starts work, and it counts from the usage each
 - `max_tokens` and the turn limit are sent by the driver in each request; services have no
   defaults of their own to drift from.
 - A response without usage, or naming a model the lab has no price for, aborts the run: what
-  cannot be counted cannot be capped.
+  cannot be counted cannot be capped. So does a job that costs more than its reserve.
+- The reserve is written to the ledger before the request. A job that fails, or a reserve left
+  open by a killed driver, may still have been billed, so its full reserve counts against the
+  cap from then on.
+- One retry per job; five consecutive failures abort the run. Only one driver runs at a time.
+- Every provider client makes one attempt per call: SDK and gateway retries are off, with a
+  120-second timeout. A retry the driver cannot see would be spend it cannot count.
+- The services reject `max_tokens` above 1,024 and `max_turns` above 5 whoever asks.
+- If the ledger is missing while earlier lab output exists, paid runs refuse to start: without
+  it the spend can no longer be bounded.
+
+What the driver cannot check is the price list it multiplies by. The two models' prices were
+read from Anthropic's pricing page and the SDK reference on 2026-11-14 and are tested against
+spendd's own table. The first bill is the real check: day 2 does not start until the day 1 bill
+is within 20% of the ledger.
 - The driver refuses to start within 45 minutes of UTC midnight, and refuses a `DAY` whose UTC
   date another day already used.
 
@@ -110,11 +131,24 @@ Recommended second lock, yours to set: a $15 spend limit on the lab workspace in
   `turn_off_message_logging: true` (default **on**), Strands redaction via
   `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_unredacted_attributes=` (default **unredacted**),
   `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=NO_CONTENT`.
-- Every prompt, system prompt, tool argument and tool result contains a unique
-  `SPENDD-CANARY-…` string, and the model is asked to repeat one in its reply.
-- `make lab-check` fails if any canary, or any `sk-ant-` string, appears in the capture, the
-  ledger, the container logs or spendd's output. It runs after preflight and after every day; a
-  failure stops the lab.
+- Every sentence of every prompt, system prompt, tool argument and tool result carries a
+  `SPENDD-CANARY-…` string, so a truncated fragment still matches. The model is asked to put a
+  marker at the start and the end of its reply.
+- `make lab-check` fails if any canary, or any `sk-ant-` string, appears in the capture (traces,
+  metrics and logs), the ledger, the container logs or the output directory, or if the run's own
+  trace file or log is missing or empty. It runs after preflight and after every day, also when
+  the run was interrupted. A failure leaves a marker that blocks every later paid run until you
+  have looked and removed it.
+- Limits of the check: it matches plain bytes, so text inside a base64 attribute value would not
+  match; and reply text is only recognisable by its marker.
+- A reply that never contained its canary proves nothing about leaked completions, so each
+  service reports whether the reply echoed it, as a boolean. Preflight fails if any service had
+  no echoed reply.
+- Each container gets one key at most: the gateway and the five services that call Anthropic
+  directly get the API key, the bill tool the admin key, and `search-api`, the driver and the
+  Collector none. No container mounts the repository.
+- The gateway uses LiteLLM's bundled price list; by default it would fetch one from GitHub at
+  startup.
 - Raw captures, bills and the ledger stay in `lab/.work/` (gitignored). Only sanitized fixtures
   (trace, span, response, request, organization and workspace IDs replaced) and aggregates are
   committed.
@@ -189,10 +223,13 @@ Every model-calling service is an HTTP server on port 8080 in the compose networ
 
 - `GET /healthz` → `200 {"service": "<service.name>"}`.
 - `POST /run` with `{"scenario", "model", "max_tokens", "max_turns", "seq", "canary"}` →
-  `200 {"calls": [{"model", "response_id", "usage": {"input_tokens", "output_tokens",
+  `200 {"calls": [{"model", "response_id", "echoed", "usage": {"input_tokens", "output_tokens",
   "cache_read_input_tokens", "cache_creation_input_tokens", "thinking_tokens"}}]}`, one entry per
-  provider call, token counts exactly as the API returned them (`input_tokens` excludes cache).
-  Never any prompt or completion text. Errors are `5xx {"error": "<type>"}` with no content.
+  provider call, token counts exactly as the API returned them (`input_tokens` excludes cache;
+  cache counts are 0 when absent; `thinking_tokens` is null when the library hides it).
+  `research-agent` returns one entry per run with summed usage, `"aggregated": true`, `n_calls`
+  and no response id, because Strands keeps only totals. Never any prompt or completion text.
+  Errors are `400 {"error": "bad_request"}` or `5xx {"error": "<type>"}`, with no content.
 - `POST /selftest` emits one span named `lab.selftest` and makes no provider call.
 - `POST /flush` force-flushes spans and metrics and returns when the export finished.
 
@@ -216,6 +253,7 @@ lab/
 |---|---|---|
 | `make lab-build` | no | Build images from the lock files. |
 | `make lab-test` | no | Driver and budget unit tests, compose and Collector config validation. |
+| `make lab-selftest` | no | Stack up, one non-model span per service through the Collector into the capture, stack down. Needs no key. |
 | `make lab-preflight` | yes, cents | One call per scenario and model, then `lab-check` and a first `analyze`. |
 | `make lab-run DAY=n` | yes | The day's traffic under the cap, then `lab-check`. |
 | `make lab-check` | no | Canary and key scan over capture, ledger, logs and output. |
@@ -223,10 +261,16 @@ lab/
 | `make lab-reconcile` | no | spendd in three modes against ledger and bill; writes the aggregates. |
 | `make lab-down` | no | Stop and remove the stack. |
 
-1. On OK: preflight, fix wiring, day 1.
-2. Days 2 and 3 on later UTC dates, one command each.
+1. On OK: preflight, fix wiring, day 1. Then build `lab-bill`, `lab-reconcile` and the
+   `anthropic-analytics-cost` format against the first real responses.
+2. Day 2 on a later UTC date, once the day 1 bill has arrived and agrees with the ledger. The
+   bill usually lands within 4 hours and can take 24, so day 2 may slip a day. Then day 3.
 3. Bill polls after each day; reconcile once day 3 is covered by `data_refreshed_at`.
 4. Fixes with fixtures from the real capture, then `docs/VALIDATION.md` and the NEXT.md verdict.
+
+Built and passing without a key: `lab-build`, `lab-test`, `lab-selftest`, `lab-check`,
+`lab-preflight` and `lab-run` (both refuse to start without `lab/.env`). Not built yet:
+`lab-bill`, `lab-reconcile`, the fixture sanitizer.
 
 ## Decisions I made that you may want to reverse
 

@@ -1,0 +1,36 @@
+# Capture only: everything received is written as received, one file per signal. No processors, so nothing is
+# dropped, sampled or rewritten. Logs are kept only for the canary scan.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+exporters:
+  file/traces:
+    path: /capture/traces.jsonl
+    format: json
+    flush_interval: 1s
+    append: true # a restart within a run must not truncate what is already captured
+  file/metrics:
+    path: /capture/metrics.jsonl
+    format: json
+    flush_interval: 1s
+    append: true
+  file/logs:
+    path: /capture/logs.jsonl
+    format: json
+    flush_interval: 1s
+    append: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [file/traces]
+    metrics:
+      receivers: [otlp]
+      exporters: [file/metrics]
+    logs:
+      receivers: [otlp]
+      exporters: [file/logs]

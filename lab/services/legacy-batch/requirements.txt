@@ -1,0 +1,7 @@
+# Top-level pins (lab/PLAN.md). Regenerate requirements.lock in Docker from lab/services/<service>:
+#   docker run --rm -v "$PWD:/w" -w /w python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 sh -c "pip install -r requirements.txt && pip freeze > requirements.lock && pip check"
+anthropic==0.71.0
+opentelemetry-instrumentation-anthropic==0.47.5
+# 1.43.0, not 1.45.2: OpenLLMetry 0.47.5 imports opentelemetry._events, which opentelemetry-api 1.44.0 removed.
+opentelemetry-sdk==1.43.0
+opentelemetry-exporter-otlp-proto-http==1.43.0

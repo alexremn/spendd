@@ -1,0 +1,116 @@
+# Traffic plan for the validation lab (lab/PLAN.md, "Traffic").
+#
+# Per scenario: calls on a base day (agent scenarios count runs), the max_tokens and max_turns
+# the driver sends, and the bounds the driver reserves before each job:
+#   prompt_tokens       most input a service may send on the job's first call, cache included
+#   turn_growth_tokens  most each further agent turn adds to the context (previous output,
+#                       thinking included, plus tool results)
+# A job that comes back dearer than its reserve aborts the run, so these are contracts with
+# the services, not estimates. `expected` is per-job usage for dry-run estimates only.
+version: 1
+
+day_multipliers: {1: 1.0, 2: 0.6, 3: 1.4}
+
+# USD per 1M tokens, list price; cache_write is the 5-minute TTL. Must equal
+# internal/pricing/prices.yaml (checked by the tests).
+prices:
+  claude-haiku-5-5: {input: 0.10, output: 0.50, cache_read: 0.01, cache_write: 0.125}
+  claude-sonnet-5-5: {input: 2, output: 10, cache_read: 0.10, cache_write: 2.50}
+
+scenarios:
+  - service: invoice-summarizer
+    scenario: summarize
+    model: claude-haiku-5-5
+    calls: 300
+    max_tokens: 512
+    max_turns: 1
+    prompt_tokens: 2500
+    expected: {input_tokens: 1400, output_tokens: 150}
+
+  - service: invoice-summarizer
+    scenario: summarize
+    model: claude-sonnet-5-5
+    calls: 20
+    max_tokens: 512
+    max_turns: 1
+    prompt_tokens: 2500
+    expected: {input_tokens: 1400, output_tokens: 150}
+
+  - service: support-rag
+    scenario: rag_answer
+    model: claude-haiku-5-5
+    calls: 200
+    max_tokens: 512
+    max_turns: 1
+    prompt_tokens: 4000
+    expected: {cache_read_input_tokens: 2000, input_tokens: 100, output_tokens: 150}
+
+  - service: search-api
+    scenario: rerank
+    model: claude-haiku-5-5
+    calls: 150
+    max_tokens: 512
+    max_turns: 1
+    prompt_tokens: 1200
+    expected: {input_tokens: 600, output_tokens: 100}
+
+  - service: search-api
+    scenario: rerank
+    model: claude-sonnet-5-5
+    calls: 30
+    max_tokens: 512
+    max_turns: 1
+    prompt_tokens: 1200
+    expected: {input_tokens: 600, output_tokens: 100}
+
+  # Growth bound: 1,024 output (thinking included) plus a tool result well under 576 tokens.
+  # Expected: 4 turns at medium effort, each reading the 3,000-token prefix from cache, writing
+  # ~400 tokens and adding ~550 fresh tokens (that output plus a tool result) to the context.
+  - service: research-agent
+    scenario: research
+    model: claude-sonnet-5-5
+    calls: 15
+    max_tokens: 1024
+    max_turns: 5
+    prompt_tokens: 6000
+    turn_growth_tokens: 1600
+    expected: {cache_read_input_tokens: 12000, input_tokens: 4100, output_tokens: 1600}
+
+  - service: research-agent
+    scenario: research
+    model: claude-haiku-5-5
+    calls: 15
+    max_tokens: 1024
+    max_turns: 5
+    prompt_tokens: 6000
+    turn_growth_tokens: 1600
+    expected: {cache_read_input_tokens: 12000, input_tokens: 4100, output_tokens: 1600}
+
+  - service: legacy-batch
+    scenario: classify
+    model: claude-haiku-5-5
+    calls: 100
+    max_tokens: 512
+    max_turns: 1
+    prompt_tokens: 1000
+    expected: {input_tokens: 500, output_tokens: 60}
+
+  # The cached prefix has to reach the minimum cacheable length (512 tokens on the 5.5 models);
+  # the service uses 1,000, so this prompt is larger than the uncached one.
+  - service: legacy-batch
+    scenario: classify_cached
+    model: claude-haiku-5-5
+    calls: 100
+    max_tokens: 512
+    max_turns: 1
+    prompt_tokens: 2000
+    expected: {cache_read_input_tokens: 1000, input_tokens: 100, output_tokens: 60}
+
+  - service: chat-frontend
+    scenario: chat_reply
+    model: claude-haiku-5-5
+    calls: 500
+    max_tokens: 512
+    max_turns: 1
+    prompt_tokens: 800
+    expected: {input_tokens: 400, output_tokens: 120}

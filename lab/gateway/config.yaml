@@ -1,0 +1,26 @@
+# LiteLLM proxy for search-api. No database: auth is the master key alone. OpenTelemetry export (endpoint,
+# protocol, service name, resource, metrics) is configured through the environment in lab/compose.yaml.
+model_list:
+  - model_name: claude-haiku-5-5
+    litellm_params:
+      model: anthropic/claude-haiku-5-5
+      api_key: os.environ/SPENDD_LAB_API_KEY
+  - model_name: claude-sonnet-5-5
+    litellm_params:
+      model: anthropic/claude-sonnet-5-5
+      api_key: os.environ/SPENDD_LAB_API_KEY
+
+# One attempt per call: every request the provider bills is one search-api returns to the driver. The router
+# retries twice by default (openai.DEFAULT_MAX_RETRIES) unless num_retries is set; no fallbacks are configured.
+litellm_settings:
+  callbacks: ["otel"]
+  turn_off_message_logging: true # LiteLLM logs prompts and completions by default
+  num_retries: 0
+  request_timeout: 120 # seconds; search-api's client waits a little longer
+
+router_settings:
+  num_retries: 0
+  timeout: 120
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

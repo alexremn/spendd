@@ -1,0 +1,14 @@
+# Lab team mapping (lab/PLAN.md, "Resource attributes and teams"). First matching rule wins.
+# Each team is matched by a different key; llm-gateway and search-api land on different
+# teams on purpose, so a charge to the gateway shows in the platform total.
+version: 1
+rules:
+  - owner: payments
+    match:
+      k8s.namespace.name: [payments, "billing-*"]
+  - owner: support
+    match:
+      service.name: ["support-*", chat-frontend, search-api]
+  - owner: platform
+    match:
+      service.namespace: [platform]

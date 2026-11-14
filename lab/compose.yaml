@@ -1,0 +1,130 @@
+# The validation lab (lab/PLAN.md). Nothing is published on the host: every service, the gateway and the Collector
+# talk on the compose network only.
+#
+# Keys: Compose interpolates them from lab/.env, which may be absent (build, config and /healthz work without it,
+# and /run then answers 503 without calling anything). No env_file anywhere, so each container gets only the one
+# key it needs: SPENDD_LAB_API_KEY for the model services and the gateway (search-api gets only a presence marker),
+# SPENDD_LAB_ADMIN_KEY for tools.
+name: spendd-lab
+
+x-service-env: &service-env
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://collector:4318
+  OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+  OTEL_METRIC_EXPORT_INTERVAL: "10000"
+  SPENDD_LAB_API_KEY: ${SPENDD_LAB_API_KEY:-}
+
+# Not a secret: the gateway's master key, reachable only from inside the compose network.
+x-gateway-key: &gateway-key sk-spendd-lab-local
+
+x-service: &service
+  depends_on:
+    collector:
+      condition: service_started
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz')"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
+
+services:
+  collector:
+    image: otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea
+    volumes:
+      - ./collector/config.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - ./.work/capture/${LAB_RUN:?set LAB_RUN}:/capture
+
+  invoice-summarizer:
+    <<: *service
+    build: { context: ./services, dockerfile: invoice-summarizer/Dockerfile }
+    environment:
+      <<: *service-env
+      OTEL_SERVICE_NAME: invoice-summarizer
+      OTEL_RESOURCE_ATTRIBUTES: k8s.namespace.name=payments,service.namespace=finance,deployment.environment.name=prod
+
+  support-rag:
+    <<: *service
+    build: { context: ./services, dockerfile: support-rag/Dockerfile }
+    environment:
+      <<: *service-env
+      OTEL_SERVICE_NAME: support-rag
+      OTEL_RESOURCE_ATTRIBUTES: k8s.namespace.name=support,service.namespace=cx,deployment.environment.name=prod
+
+  search-api:
+    <<: *service
+    build: { context: ./services, dockerfile: search-api/Dockerfile }
+    depends_on:
+      collector:
+        condition: service_started
+      llm-gateway:
+        condition: service_healthy
+    environment:
+      <<: *service-env
+      OTEL_SERVICE_NAME: search-api
+      OTEL_RESOURCE_ATTRIBUTES: k8s.namespace.name=search,service.namespace=cx,deployment.environment.name=prod
+      # A marker, never the key: the shell's presence check passes only when the gateway has a key to use.
+      SPENDD_LAB_API_KEY: ${SPENDD_LAB_API_KEY:+present}
+      LAB_GATEWAY_URL: http://llm-gateway:4000
+      LAB_GATEWAY_KEY: *gateway-key
+
+  llm-gateway:
+    image: ghcr.io/berriai/litellm:v1.108.9@sha256:d817e8e4d6698aad9f3d40b6ccbcaa1cde6c8256cb59867553f07383da3d6608
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    volumes:
+      - ./gateway/config.yaml:/app/config.yaml:ro
+    depends_on:
+      collector:
+        condition: service_started
+    environment:
+      <<: *service-env
+      OTEL_SERVICE_NAME: llm-gateway
+      OTEL_RESOURCE_ATTRIBUTES: k8s.namespace.name=gateway,service.namespace=platform,deployment.environment.name=prod
+      OTEL_ENVIRONMENT_NAME: prod # LiteLLM also writes the old deployment.environment key, "production" unless set
+      OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: NO_CONTENT
+      LITELLM_OTEL_INTEGRATION_ENABLE_METRICS: "true"
+      LITELLM_LOCAL_MODEL_COST_MAP: "True" # use the bundled price list instead of fetching it at startup
+      LITELLM_MASTER_KEY: *gateway-key
+      LITELLM_LOG: ERROR
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4000/health/liveliness')"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+
+  research-agent:
+    <<: *service
+    build: { context: ./services, dockerfile: research-agent/Dockerfile }
+    environment:
+      <<: *service-env
+      OTEL_SERVICE_NAME: research-agent
+      OTEL_RESOURCE_ATTRIBUTES: k8s.namespace.name=agents,service.namespace=platform,deployment.environment.name=dev
+
+  legacy-batch:
+    <<: *service
+    build: { context: ./services, dockerfile: legacy-batch/Dockerfile }
+    environment:
+      <<: *service-env
+      OTEL_SERVICE_NAME: legacy-batch
+      # The old key on purpose: this service stands for one that predates deployment.environment.name.
+      OTEL_RESOURCE_ATTRIBUTES: k8s.namespace.name=billing-batch,service.namespace=finance,deployment.environment=prod
+
+  chat-frontend:
+    <<: *service
+    build: { context: ./services, dockerfile: chat-frontend/Dockerfile }
+    environment:
+      <<: *service-env
+      OTEL_SERVICE_NAME: chat-frontend
+      OTEL_RESOURCE_ATTRIBUTES: k8s.namespace.name=web,service.namespace=cx,deployment.environment.name=staging
+
+  driver:
+    build: ./driver
+    profiles: ["tools"]
+    volumes:
+      - ./.work:/work
+
+  tools:
+    build: ./tools
+    profiles: ["tools"]
+    environment:
+      SPENDD_LAB_ADMIN_KEY: ${SPENDD_LAB_ADMIN_KEY:-}
+    volumes:
+      - ./.work:/work
