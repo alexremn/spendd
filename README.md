@@ -214,3 +214,7 @@ GPU cost collection (interface only in `internal/gpu`), budgets and `spendd diff
 enforcement. Limits worth knowing: metric-only services have no span-level dedupe; spans of one
 trace must be in the same run to be related to each other; the bill is joined by exact model name;
 OTLP/gRPC is not supported (use OTLP/HTTP or the Collector file exporter).
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
