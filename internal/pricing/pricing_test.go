@@ -1,0 +1,198 @@
+package pricing
+
+import (
+	"math/big"
+	"strings"
+	"testing"
+	"time"
+)
+
+const header = "version: t\ncurrency: USD\nunit: per_1m_tokens\nmodels:\n"
+
+func mustParse(t *testing.T, models string) *Table {
+	t.Helper()
+	tbl, err := Parse([]byte(header + models))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tbl
+}
+
+func date(s string) time.Time {
+	d, err := time.Parse(time.DateOnly, s)
+	if err != nil {
+		panic(err)
+	}
+	return d
+}
+
+func TestEmbeddedTableIsValid(t *testing.T) {
+	tbl, err := Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, ok := tbl.Lookup("anthropic", "claude-sonnet-5-5", date("2026-11-14"))
+	if !ok {
+		t.Fatal("claude-sonnet-5-5 not in embedded table")
+	}
+	for typ, want := range map[TokenType]string{Input: "2", Output: "10", CacheRead: "0.1", CacheWrite: "2.5", Reasoning: "10"} {
+		r, ok := e.Rate(typ)
+		if !ok || Decimal(r) != want {
+			t.Errorf("%s rate = %v (ok=%v), want %s", typ, r, ok, want)
+		}
+	}
+	if e.Source == "" {
+		t.Error("embedded entries must name their source")
+	}
+}
+
+func TestLookup(t *testing.T) {
+	tbl := mustParse(t, `
+  - {provider: openai, model: gpt-x, input: 1}
+  - {provider: openai, model: gpt-x, effective_from: 2026-03-01, input: 2}
+  - {provider: openai, model: gpt-x, effective_from: 2026-06-01, input: 3}
+  - {provider: openai, model: gpt-x-2026-01-15, input: 9}
+  - {provider: openai, model: future, effective_from: 2027-01-01, input: 5}
+`)
+	tests := []struct {
+		name, provider, model, day string
+		wantRef                    string // "" = not found
+	}{
+		{"undated entry applies before the first change", "openai", "gpt-x", "2026-02-28", "openai/gpt-x"},
+		{"change applies on its effective day", "openai", "gpt-x", "2026-03-01", "openai/gpt-x@2026-03-01"},
+		{"latest effective entry wins", "openai", "gpt-x", "2026-12-31", "openai/gpt-x@2026-06-01"},
+		{"exact snapshot entry beats the undated model", "openai", "gpt-x-2026-01-15", "2026-12-31", "openai/gpt-x-2026-01-15"},
+		{"dashed snapshot date falls back to the model", "openai", "gpt-x-2025-08-07", "2026-04-01", "openai/gpt-x@2026-03-01"},
+		{"compact snapshot date falls back to the model", "openai", "gpt-x-20250929", "2026-04-01", "openai/gpt-x@2026-03-01"},
+		{"lookup ignores case and surrounding space", " OpenAI ", "GPT-X", "2026-01-01", "openai/gpt-x"},
+		{"other provider does not match", "azure.ai.openai", "gpt-x", "2026-04-01", ""},
+		{"non-date suffix is not stripped", "openai", "gpt-x-mini", "2026-04-01", ""},
+		{"price not yet effective is not used", "openai", "future", "2026-12-31", ""},
+		{"unknown model", "openai", "nope", "2026-04-01", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, ok := tbl.Lookup(tt.provider, tt.model, date(tt.day))
+			got := ""
+			if ok {
+				got = e.Ref()
+			}
+			if got != tt.wantRef {
+				t.Errorf("Lookup = %q, want %q", got, tt.wantRef)
+			}
+		})
+	}
+}
+
+func TestRateFallback(t *testing.T) {
+	tbl := mustParse(t, "  - {provider: p, model: m, input: 1, output: 4}\n  - {provider: p, model: r, output: 4, reasoning: 6}\n")
+	m, _ := tbl.Lookup("p", "m", time.Time{})
+	if r, ok := m.Rate(Reasoning); !ok || Decimal(r) != "4" {
+		t.Errorf("reasoning should fall back to output, got %v %v", r, ok)
+	}
+	for _, typ := range []TokenType{CacheRead, CacheWrite} {
+		if _, ok := m.Rate(typ); ok {
+			t.Errorf("%s must not fall back to another rate", typ)
+		}
+	}
+	r, _ := tbl.Lookup("p", "r", time.Time{})
+	if rate, _ := r.Rate(Reasoning); Decimal(rate) != "6" {
+		t.Errorf("explicit reasoning rate = %s, want 6", Decimal(rate))
+	}
+	if _, ok := r.Rate(Input); ok {
+		t.Error("input has no rate and must report so")
+	}
+}
+
+func TestCostIsExact(t *testing.T) {
+	tests := []struct {
+		tokens int64
+		rate   string
+		want   string
+	}{
+		{1_000_000, "2.50", "2.5"},
+		{1, "0.075", "0.000000075"},
+		{3, "0.1", "0.0000003"},
+		{0, "10", "0"},
+		{9_000_000_000_000, "75", "675000000"},
+		{123_456_789, "0.0375", "4.6296295875"},
+	}
+	for _, tt := range tests {
+		rate, err := ParseDecimal(tt.rate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := Decimal(Cost(tt.tokens, rate)); got != tt.want {
+			t.Errorf("Cost(%d, %s) = %s, want %s", tt.tokens, tt.rate, got, tt.want)
+		}
+	}
+	// 0.1 + 0.2 must be exactly 0.3: this is why prices are not floats.
+	a, _ := ParseDecimal("0.1")
+	b, _ := ParseDecimal("0.2")
+	if got := Decimal(new(big.Rat).Add(a, b)); got != "0.3" {
+		t.Errorf("0.1 + 0.2 = %s", got)
+	}
+}
+
+func TestParseDecimalRejects(t *testing.T) {
+	for _, bad := range []string{"", "-1", "+1", "1e3", "1/3", ".5", "1.", "abc", "1,5", "0x10", "NaN"} {
+		if _, err := ParseDecimal(bad); err == nil {
+			t.Errorf("ParseDecimal(%q): want error", bad)
+		}
+	}
+}
+
+func TestParseErrors(t *testing.T) {
+	tests := []struct{ name, doc, want string }{
+		{"missing version", "currency: USD\nunit: per_1m_tokens\n", "version is required"},
+		{"wrong currency", "version: t\ncurrency: EUR\nunit: per_1m_tokens\n", "currency must be USD"},
+		{"wrong unit", "version: t\ncurrency: USD\nunit: per_1k_tokens\n", "unit must be per_1m_tokens"},
+		{"unknown field", header + "  - {provider: p, model: m, input: 1, inptu: 2}\n", "inptu"},
+		{"negative price", header + "  - {provider: p, model: m, input: -1}\n", "invalid amount"},
+		{"non-numeric price", header + "  - {provider: p, model: m, input: free}\n", "invalid amount"},
+		{"no prices", header + "  - {provider: p, model: m}\n", "has no prices"},
+		{"missing model", header + "  - {provider: p, input: 1}\n", "provider and model are required"},
+		{"bad date", header + "  - {provider: p, model: m, input: 1, effective_from: 01/02/2026}\n", "YYYY-MM-DD"},
+		{"duplicate entry", header + "  - {provider: p, model: m, input: 1}\n  - {provider: P, model: M, input: 2}\n", "duplicate entry"},
+		{"not yaml", "{{{", "parse price table"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse([]byte(tt.doc))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("err = %v, want it to contain %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestMergeLayersWithoutMutating(t *testing.T) {
+	base := mustParse(t, "  - {provider: p, model: m, input: 1}\n  - {provider: p, model: keep, input: 7}\n")
+	over := mustParse(t, "  - {provider: p, model: m, input: 5}\n  - {provider: p, model: m, effective_from: 2026-06-01, input: 6}\n  - {provider: p, model: new, input: 9}\n")
+	merged := base.Merge(over)
+
+	rate := func(tbl *Table, model, day string) string {
+		e, ok := tbl.Lookup("p", model, date(day))
+		if !ok {
+			return "none"
+		}
+		r, _ := e.Rate(Input)
+		return Decimal(r)
+	}
+	for _, tt := range []struct{ model, day, want string }{
+		{"m", "2026-01-01", "5"}, {"m", "2026-07-01", "6"}, {"keep", "2026-01-01", "7"}, {"new", "2026-01-01", "9"},
+	} {
+		if got := rate(merged, tt.model, tt.day); got != tt.want {
+			t.Errorf("merged %s on %s = %s, want %s", tt.model, tt.day, got, tt.want)
+		}
+	}
+	if got := rate(base, "m", "2026-07-01"); got != "1" {
+		t.Errorf("Merge mutated the base table: m = %s", got)
+	}
+	if rate(base, "new", "2026-01-01") != "none" {
+		t.Error("Merge added an entry to the base table")
+	}
+	if merged.Version != "t+t" {
+		t.Errorf("merged version = %q", merged.Version)
+	}
+}

@@ -1,0 +1,260 @@
+// Package output renders results as a human table, versioned JSON and FOCUS-style CSV.
+package output
+
+import (
+	"fmt"
+	"io"
+	"math/big"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/alexremn/spendd/internal/analyze"
+	"github.com/alexremn/spendd/internal/pricing"
+	"github.com/alexremn/spendd/internal/source"
+)
+
+// Dimension is a column rows can be grouped by in the table.
+type Dimension string
+
+const (
+	DimDay         Dimension = "day"
+	DimTeam        Dimension = "team"
+	DimService     Dimension = "service"
+	DimNamespace   Dimension = "namespace"
+	DimEnvironment Dimension = "environment"
+	DimProvider    Dimension = "provider"
+	DimModel       Dimension = "model"
+	DimTokenType   Dimension = "token_type"
+)
+
+// DefaultGroupBy answers the headline question: cost by team, service, model and token type.
+var DefaultGroupBy = []Dimension{DimTeam, DimService, DimModel, DimTokenType}
+
+var dimensions = map[Dimension]func(analyze.Row) string{
+	DimDay:         func(r analyze.Row) string { return r.Day },
+	DimTeam:        func(r analyze.Row) string { return r.Team },
+	DimService:     func(r analyze.Row) string { return r.Service },
+	DimNamespace:   func(r analyze.Row) string { return r.K8sNamespace },
+	DimEnvironment: func(r analyze.Row) string { return r.Environment },
+	DimProvider:    func(r analyze.Row) string { return r.Provider },
+	DimModel:       func(r analyze.Row) string { return r.Model },
+	DimTokenType:   func(r analyze.Row) string { return string(r.TokenType) },
+}
+
+// ParseGroupBy parses a comma-separated list of dimensions.
+func ParseGroupBy(s string) ([]Dimension, error) {
+	var dims []Dimension
+	seen := map[Dimension]bool{}
+	for _, part := range strings.Split(s, ",") {
+		d := Dimension(strings.TrimSpace(part))
+		if _, ok := dimensions[d]; !ok {
+			return nil, fmt.Errorf("unknown group-by dimension %q (want any of day, team, service, namespace, environment, provider, model, token_type)", part)
+		}
+		if seen[d] {
+			return nil, fmt.Errorf("group-by dimension %q given twice", d)
+		}
+		seen[d] = true
+		dims = append(dims, d)
+	}
+	return dims, nil
+}
+
+type group struct {
+	values   []string
+	tokens   int64
+	cost     *big.Rat
+	unpriced int64 // tokens without a cost
+}
+
+// Table writes the analysis as a table grouped by dims, followed by totals, the counting
+// summary and warnings.
+func Table(w io.Writer, r *analyze.Result, dims []Dimension) error {
+	groups := map[string]*group{}
+	for _, row := range r.Rows {
+		values := make([]string, len(dims))
+		for i, d := range dims {
+			values[i] = dimensions[d](row)
+		}
+		k := strings.Join(values, "\x00")
+		g, ok := groups[k]
+		if !ok {
+			g = &group{values: values, cost: new(big.Rat)}
+			groups[k] = g
+		}
+		g.tokens += row.Tokens
+		if row.Cost == nil {
+			g.unpriced += row.Tokens
+		} else {
+			g.cost.Add(g.cost, row.Cost)
+		}
+	}
+
+	sorted := make([]*group, 0, len(groups))
+	for _, g := range groups {
+		sorted = append(sorted, g)
+	}
+	typeOrder := map[string]int{}
+	for i, t := range pricing.TokenTypes {
+		typeOrder[string(t)] = i
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		for n, d := range dims {
+			a, b := sorted[i].values[n], sorted[j].values[n]
+			if a == b {
+				continue
+			}
+			if d == DimTokenType {
+				return typeOrder[a] < typeOrder[b]
+			}
+			return a < b
+		}
+		return false
+	})
+
+	header := make([]string, 0, len(dims)+2)
+	for _, d := range dims {
+		header = append(header, strings.ToUpper(strings.ReplaceAll(string(d), "_", " ")))
+	}
+	header = append(header, "TOKENS", "COST (USD)")
+	grid := [][]string{header}
+	partial := false
+	for _, g := range sorted {
+		cost := money(g.cost)
+		switch {
+		case g.unpriced == g.tokens:
+			cost = "unpriced"
+		case g.unpriced > 0:
+			cost += " *"
+			partial = true
+		}
+		line := append(append([]string{}, g.values...), integer(g.tokens), cost)
+		for i := range dims {
+			if line[i] == "" {
+				line[i] = "-"
+			}
+		}
+		grid = append(grid, line)
+	}
+	t := r.Totals()
+	total := make([]string, len(dims)+2)
+	total[0] = "TOTAL"
+	total[len(dims)] = integer(t.Tokens)
+	total[len(dims)+1] = money(t.Cost)
+	grid = append(grid, total)
+
+	var b strings.Builder
+	writeGrid(&b, grid, len(dims))
+	if partial {
+		b.WriteString("* excludes unpriced tokens in this group\n")
+	}
+	b.WriteString("\n")
+	writeSummary(&b, r, t)
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+func writeSummary(b *strings.Builder, r *analyze.Result, t analyze.Totals) {
+	if !r.Start.IsZero() {
+		fmt.Fprintf(b, "Window:     %s .. %s (UTC)\n", r.Start.Format(time.RFC3339), r.End.Format(time.RFC3339))
+	}
+	if t.UnpricedTokens > 0 {
+		fmt.Fprintf(b, "Unpriced:   %s tokens have no price and are NOT in the total\n", integer(t.UnpricedTokens))
+	}
+	if t.UnassignedCost.Sign() > 0 {
+		fmt.Fprintf(b, "Unassigned: $%s (%s) matched no team\n", money(t.UnassignedCost), percent(t.UnassignedCost, t.Cost))
+	}
+
+	c := r.Counting
+	var parts []string
+	note := func(n int, what string) {
+		if n > 0 {
+			parts = append(parts, fmt.Sprintf("%s %s", integer(int64(n)), what))
+		}
+	}
+	note(c.SpansCounted, "spans counted")
+	note(c.PointsCounted, "metric points counted")
+	note(c.DuplicateSpans, "re-delivered spans dropped")
+	note(c.AggregateSpans, "agent/aggregate spans skipped")
+	note(c.WrapperSpans, "wrapper spans skipped")
+	note(c.DuplicateResponses, "duplicate responses dropped")
+	note(c.DuplicatePoints, "re-delivered points dropped")
+	note(c.SpansNotSelected, "spans not used (metrics selected)")
+	note(c.PointsNotSelected, "points not used (other signal or family selected)")
+	note(c.DeprecatedSpans+c.DeprecatedPoints, "records used deprecated names")
+	if len(parts) == 0 {
+		parts = append(parts, "no token usage found")
+	}
+	fmt.Fprintf(b, "Counted:    %s\n", strings.Join(parts, " · "))
+	fmt.Fprintf(b, "Semconv:    %s @ %s\n", source.SemconvSchemaURL, source.SemconvRef[:12])
+	fmt.Fprintf(b, "Prices:     table %s, USD list prices\n", r.PriceTableVersion)
+	if len(r.Warnings) > 0 {
+		b.WriteString("\nWarnings:\n")
+		for _, w := range r.Warnings {
+			fmt.Fprintf(b, "  ! %s\n", w)
+		}
+	}
+}
+
+// writeGrid writes rows as aligned columns; columns from firstNumeric on are right-aligned.
+func writeGrid(b *strings.Builder, grid [][]string, firstNumeric int) {
+	widths := make([]int, len(grid[0]))
+	for _, line := range grid {
+		for i, cell := range line {
+			if n := len([]rune(cell)); n > widths[i] {
+				widths[i] = n
+			}
+		}
+	}
+	for _, line := range grid {
+		var sb strings.Builder
+		for i, cell := range line {
+			pad := strings.Repeat(" ", widths[i]-len([]rune(cell)))
+			if i > 0 {
+				sb.WriteString("  ")
+			}
+			if i >= firstNumeric {
+				sb.WriteString(pad + cell)
+			} else {
+				sb.WriteString(cell + pad)
+			}
+		}
+		b.WriteString(strings.TrimRight(sb.String(), " "))
+		b.WriteString("\n")
+	}
+}
+
+// money renders USD with four decimals and thousands separators.
+func money(r *big.Rat) string {
+	s := r.FloatString(4)
+	sign := ""
+	if strings.HasPrefix(s, "-") {
+		sign, s = "-", s[1:]
+	}
+	whole, frac, _ := strings.Cut(s, ".")
+	return sign + separate(whole) + "." + frac
+}
+
+func integer(n int64) string { return separate(fmt.Sprint(n)) }
+
+// separate inserts thousands separators into a string of digits.
+func separate(digits string) string {
+	var b strings.Builder
+	for i, d := range digits {
+		if i > 0 && (len(digits)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(d)
+	}
+	return b.String()
+}
+
+// percent renders part/whole as a percentage with one decimal; "n/a" when whole is zero.
+func percent(part, whole *big.Rat) string {
+	if whole.Sign() == 0 {
+		return "n/a"
+	}
+	p := new(big.Rat).Quo(part, whole)
+	p.Mul(p, big.NewRat(100, 1))
+	return p.FloatString(1) + "%"
+}

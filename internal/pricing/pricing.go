@@ -1,0 +1,280 @@
+// Package pricing holds the versioned price table and exact cost arithmetic.
+package pricing
+
+import (
+	"bytes"
+	_ "embed"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// TokenType is a separately billed kind of token.
+type TokenType string
+
+const (
+	Input      TokenType = "input"       // uncached input
+	CacheRead  TokenType = "cache_read"  // input served from a provider cache
+	CacheWrite TokenType = "cache_write" // input written to a provider cache
+	Output     TokenType = "output"      // output excluding reasoning
+	Reasoning  TokenType = "reasoning"   // reasoning / thinking output
+)
+
+// TokenTypes lists every token type in display order.
+var TokenTypes = []TokenType{Input, CacheRead, CacheWrite, Output, Reasoning}
+
+// Entry is the price of one model from EffectiveFrom on.
+type Entry struct {
+	Provider      string
+	Model         string
+	EffectiveFrom time.Time // zero means "always"
+	Source        string
+	rates         map[TokenType]*big.Rat // USD per 1M tokens
+}
+
+// Rate returns the USD price per 1M tokens of type t. Reasoning falls back to the output
+// rate because providers bill reasoning tokens as output; nothing else falls back.
+func (e *Entry) Rate(t TokenType) (*big.Rat, bool) {
+	r, ok := e.rates[t]
+	if !ok && t == Reasoning {
+		r, ok = e.rates[Output]
+	}
+	return r, ok
+}
+
+// Ref identifies the entry in outputs, e.g. "openai/gpt-4o@2026-01-01".
+func (e *Entry) Ref() string {
+	ref := e.Provider + "/" + e.Model
+	if !e.EffectiveFrom.IsZero() {
+		ref += "@" + e.EffectiveFrom.Format(time.DateOnly)
+	}
+	return ref
+}
+
+// Table is an immutable set of price entries.
+type Table struct {
+	Version    string
+	VerifiedOn string
+	entries    map[string][]*Entry // provider/model -> entries, newest EffectiveFrom first
+}
+
+//go:embed prices.yaml
+var embedded []byte
+
+// Default returns the price table embedded in the binary.
+func Default() (*Table, error) {
+	t, err := Parse(embedded)
+	if err != nil {
+		return nil, fmt.Errorf("embedded price table: %w", err)
+	}
+	return t, nil
+}
+
+type fileEntry struct {
+	Provider      string   `yaml:"provider"`
+	Model         string   `yaml:"model"`
+	EffectiveFrom day      `yaml:"effective_from"`
+	Input         *decimal `yaml:"input"`
+	Output        *decimal `yaml:"output"`
+	CacheRead     *decimal `yaml:"cache_read"`
+	CacheWrite    *decimal `yaml:"cache_write"`
+	Reasoning     *decimal `yaml:"reasoning"`
+	Source        string   `yaml:"source"`
+}
+
+type file struct {
+	Version    string      `yaml:"version"`
+	VerifiedOn string      `yaml:"verified_on"`
+	Currency   string      `yaml:"currency"`
+	Unit       string      `yaml:"unit"`
+	Models     []fileEntry `yaml:"models"`
+}
+
+// Parse reads a price table. Unknown fields, non-USD currencies, malformed prices and
+// duplicate entries are errors: a price table that is silently half-read is worse than none.
+func Parse(data []byte) (*Table, error) {
+	var f file
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&f); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("parse price table: %w", err)
+	}
+	if f.Version == "" {
+		return nil, errors.New("price table: version is required")
+	}
+	if f.Currency != "USD" {
+		return nil, fmt.Errorf("price table: currency must be USD, got %q", f.Currency)
+	}
+	if f.Unit != "per_1m_tokens" {
+		return nil, fmt.Errorf("price table: unit must be per_1m_tokens, got %q", f.Unit)
+	}
+
+	t := &Table{Version: f.Version, VerifiedOn: f.VerifiedOn, entries: map[string][]*Entry{}}
+	for i, fe := range f.Models {
+		e, err := fe.entry()
+		if err != nil {
+			return nil, fmt.Errorf("price table: models[%d]: %w", i, err)
+		}
+		k := key(e.Provider, e.Model)
+		for _, other := range t.entries[k] {
+			if other.EffectiveFrom.Equal(e.EffectiveFrom) {
+				return nil, fmt.Errorf("price table: models[%d]: duplicate entry %s", i, e.Ref())
+			}
+		}
+		t.entries[k] = append(t.entries[k], e)
+	}
+	t.sort()
+	return t, nil
+}
+
+func (fe fileEntry) entry() (*Entry, error) {
+	e := &Entry{
+		Provider:      normalize(fe.Provider),
+		Model:         normalize(fe.Model),
+		EffectiveFrom: fe.EffectiveFrom.Time,
+		Source:        fe.Source,
+		rates:         map[TokenType]*big.Rat{},
+	}
+	if e.Provider == "" || e.Model == "" {
+		return nil, errors.New("provider and model are required")
+	}
+	for t, d := range map[TokenType]*decimal{
+		Input: fe.Input, Output: fe.Output, CacheRead: fe.CacheRead,
+		CacheWrite: fe.CacheWrite, Reasoning: fe.Reasoning,
+	} {
+		if d != nil {
+			e.rates[t] = d.Rat
+		}
+	}
+	if len(e.rates) == 0 {
+		return nil, fmt.Errorf("%s has no prices", e.Ref())
+	}
+	return e, nil
+}
+
+// Merge returns a new table with the entries of over layered on top of t: an entry with the
+// same provider, model and effective date replaces the one in t.
+func (t *Table) Merge(over *Table) *Table {
+	out := &Table{
+		Version:    t.Version + "+" + over.Version,
+		VerifiedOn: t.VerifiedOn,
+		entries:    map[string][]*Entry{},
+	}
+	for k, es := range t.entries {
+		out.entries[k] = append([]*Entry(nil), es...)
+	}
+	for k, es := range over.entries {
+		for _, e := range es {
+			replaced := false
+			for i, old := range out.entries[k] {
+				if old.EffectiveFrom.Equal(e.EffectiveFrom) {
+					out.entries[k][i] = e
+					replaced = true
+				}
+			}
+			if !replaced {
+				out.entries[k] = append(out.entries[k], e)
+			}
+		}
+	}
+	out.sort()
+	return out
+}
+
+func (t *Table) sort() {
+	for _, es := range t.entries {
+		sort.SliceStable(es, func(i, j int) bool { return es[i].EffectiveFrom.After(es[j].EffectiveFrom) })
+	}
+}
+
+var snapshotSuffix = regexp.MustCompile(`-(\d{8}|\d{4}-\d{2}-\d{2})$`)
+
+// Lookup finds the price of a model on a day (UTC). An exact model match is preferred;
+// otherwise a trailing snapshot date ("-20250929", "-2025-08-07") is removed and the
+// undated model is used. Among matches the latest entry effective on or before day wins.
+func (t *Table) Lookup(provider, model string, day time.Time) (*Entry, bool) {
+	provider, model = normalize(provider), normalize(model)
+	candidates := []string{model}
+	if base := snapshotSuffix.ReplaceAllString(model, ""); base != model {
+		candidates = append(candidates, base)
+	}
+	for _, m := range candidates {
+		for _, e := range t.entries[key(provider, m)] {
+			if !e.EffectiveFrom.After(day) {
+				return e, true
+			}
+		}
+	}
+	return nil, false
+}
+
+var million = big.NewRat(1_000_000, 1)
+
+// Cost returns tokens × (USD per 1M tokens) ÷ 1M, exactly.
+func Cost(tokens int64, ratePerMillion *big.Rat) *big.Rat {
+	c := new(big.Rat).SetInt64(tokens)
+	c.Mul(c, ratePerMillion)
+	return c.Quo(c, million)
+}
+
+// Decimal renders r exactly as a decimal string without trailing zeros ("12.5", "0").
+// Every amount spendd produces has a terminating expansion well within 18 places.
+func Decimal(r *big.Rat) string {
+	s := r.FloatString(18)
+	s = strings.TrimRight(s, "0")
+	return strings.TrimSuffix(s, ".")
+}
+
+func key(provider, model string) string { return provider + "/" + model }
+
+func normalize(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+
+var plainDecimal = regexp.MustCompile(`^\d+(\.\d+)?$`)
+
+// ParseDecimal parses a plain non-negative decimal ("0.075") exactly. Signs, exponents and
+// fractions are rejected.
+func ParseDecimal(s string) (*big.Rat, error) {
+	s = strings.TrimSpace(s)
+	if !plainDecimal.MatchString(s) {
+		return nil, fmt.Errorf("invalid amount %q: want a plain non-negative decimal", s)
+	}
+	r, ok := new(big.Rat).SetString(s)
+	if !ok {
+		return nil, fmt.Errorf("invalid amount %q", s)
+	}
+	return r, nil
+}
+
+// decimal is a price read from the raw YAML scalar, so 0.1 stays exactly 0.1.
+type decimal struct{ *big.Rat }
+
+func (d *decimal) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.ScalarNode {
+		return fmt.Errorf("line %d: price must be a number", n.Line)
+	}
+	r, err := ParseDecimal(n.Value)
+	if err != nil {
+		return fmt.Errorf("line %d: %w", n.Line, err)
+	}
+	d.Rat = r
+	return nil
+}
+
+// day is a YYYY-MM-DD date in UTC.
+type day struct{ time.Time }
+
+func (d *day) UnmarshalYAML(n *yaml.Node) error {
+	t, err := time.Parse(time.DateOnly, strings.TrimSpace(n.Value))
+	if err != nil {
+		return fmt.Errorf("line %d: effective_from must be YYYY-MM-DD, got %q", n.Line, n.Value)
+	}
+	d.Time = t
+	return nil
+}

@@ -1,0 +1,40 @@
+package source
+
+// The complete allowlist of attribute keys spendd reads. Anything not listed here is
+// never looked at; in particular no gen_ai.*.messages, gen_ai.prompt, gen_ai.completion,
+// gen_ai.system_instructions or tool call payloads.
+const (
+	// Resource attributes.
+	keyServiceName       = "service.name"
+	keyServiceNamespace  = "service.namespace"
+	keyK8sNamespace      = "k8s.namespace.name"
+	keyEnvironment       = "deployment.environment.name"
+	keyEnvironmentLegacy = "deployment.environment" // renamed in semconv 1.27
+
+	// Span and data point attributes.
+	keyOperation     = "gen_ai.operation.name"
+	keyProvider      = "gen_ai.provider.name"
+	keyRequestModel  = "gen_ai.request.model"
+	keyResponseModel = "gen_ai.response.model"
+	keyResponseID    = "gen_ai.response.id"
+
+	keyInputTokens      = "gen_ai.usage.input_tokens"
+	keyOutputTokens     = "gen_ai.usage.output_tokens"
+	keyCacheReadTokens  = "gen_ai.usage.cache_read.input_tokens"
+	keyCacheWriteTokens = "gen_ai.usage.cache_write.input_tokens"
+	keyReasoningTokens  = "gen_ai.usage.reasoning.output_tokens"
+
+	// Deprecated names, still emitted by older instrumentation.
+	keyProviderLegacy         = "gen_ai.system"
+	keyInputTokensLegacy      = "gen_ai.usage.prompt_tokens"
+	keyOutputTokensLegacy     = "gen_ai.usage.completion_tokens"
+	keyCacheWriteTokensLegacy = "gen_ai.usage.cache_creation.input_tokens"
+)
+
+// legacyProviders maps deprecated gen_ai.system values to gen_ai.provider.name values.
+var legacyProviders = map[string]string{
+	"vertex_ai":       "gcp.vertex_ai",
+	"gemini":          "gcp.gemini",
+	"az.ai.inference": "azure.ai.inference",
+	"az.ai.openai":    "azure.ai.openai",
+}
