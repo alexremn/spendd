@@ -57,6 +57,7 @@ func Read(r io.Reader, b *Batch) error {
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
+			// encoding/json errors carry an offset and at most one offending character.
 			return fmt.Errorf("request %d: invalid JSON: %w", n, err)
 		}
 		if err := b.AddJSON(raw); err != nil {
@@ -74,7 +75,7 @@ func (b *Batch) AddJSON(raw []byte) error {
 		ResourceLogs    json.RawMessage `json:"resourceLogs"`
 	}
 	if err := json.Unmarshal(raw, &probe); err != nil {
-		return fmt.Errorf("not an OTLP JSON object: %w", err)
+		return errors.New("not an OTLP JSON object")
 	}
 	switch {
 	case probe.ResourceSpans != nil:
@@ -89,11 +90,17 @@ func (b *Batch) AddJSON(raw []byte) error {
 	return nil
 }
 
+// errMalformed reports an undecodable payload. The decoder's own error is deliberately
+// dropped: it can quote bytes of the payload, and payloads may hold prompt content.
+func errMalformed(what string) error {
+	return fmt.Errorf("malformed OTLP %s request", what)
+}
+
 // AddTracesJSON decodes an OTLP/JSON trace export request into b.
 func (b *Batch) AddTracesJSON(raw []byte) error {
 	td, err := (&ptrace.JSONUnmarshaler{}).UnmarshalTraces(raw)
 	if err != nil {
-		return fmt.Errorf("decode OTLP JSON traces: %w", err)
+		return errMalformed("JSON traces")
 	}
 	b.AddTraces(td)
 	return nil
@@ -103,7 +110,7 @@ func (b *Batch) AddTracesJSON(raw []byte) error {
 func (b *Batch) AddTracesProto(raw []byte) error {
 	td, err := (&ptrace.ProtoUnmarshaler{}).UnmarshalTraces(raw)
 	if err != nil {
-		return fmt.Errorf("decode OTLP protobuf traces: %w", err)
+		return errMalformed("protobuf traces")
 	}
 	b.AddTraces(td)
 	return nil
@@ -113,7 +120,7 @@ func (b *Batch) AddTracesProto(raw []byte) error {
 func (b *Batch) AddMetricsJSON(raw []byte) error {
 	md, err := (&pmetric.JSONUnmarshaler{}).UnmarshalMetrics(raw)
 	if err != nil {
-		return fmt.Errorf("decode OTLP JSON metrics: %w", err)
+		return errMalformed("JSON metrics")
 	}
 	b.AddMetrics(md)
 	return nil
@@ -123,7 +130,7 @@ func (b *Batch) AddMetricsJSON(raw []byte) error {
 func (b *Batch) AddMetricsProto(raw []byte) error {
 	md, err := (&pmetric.ProtoUnmarshaler{}).UnmarshalMetrics(raw)
 	if err != nil {
-		return fmt.Errorf("decode OTLP protobuf metrics: %w", err)
+		return errMalformed("protobuf metrics")
 	}
 	b.AddMetrics(md)
 	return nil

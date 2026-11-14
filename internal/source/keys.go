@@ -31,6 +31,20 @@ const (
 	keyCacheWriteTokensLegacy = "gen_ai.usage.cache_creation.input_tokens"
 )
 
+// DeprecatedNames lists the deprecated attribute and metric names spendd still accepts.
+var DeprecatedNames = []string{
+	keyProviderLegacy,
+	keyInputTokensLegacy,
+	keyOutputTokensLegacy,
+	keyCacheWriteTokensLegacy,
+	keyEnvironmentLegacy,
+	MetricTokenUsageLegacy,
+}
+
+// MetricTokenUsageLegacy is the deprecated token histogram, replaced by the
+// gen_ai.client.inference.usage.* counters.
+const MetricTokenUsageLegacy = "gen_ai.client.token.usage"
+
 // legacyProviders maps deprecated gen_ai.system values to gen_ai.provider.name values.
 var legacyProviders = map[string]string{
 	"vertex_ai":       "gcp.vertex_ai",

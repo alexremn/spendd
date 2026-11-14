@@ -2,6 +2,7 @@
 GO_IMAGE    ?= golang:1.27.4
 STATICCHECK ?= honnef.co/go/tools/cmd/staticcheck@v0.8.2
 PKG         ?= ./...
+FILES       ?= .
 VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 HOST_OS     := $(shell uname -s | tr '[:upper:]' '[:lower:]')
 HOST_ARCH   := $(shell uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
@@ -25,8 +26,8 @@ test: ## unit + golden tests with the race detector
 cover: ## total statement coverage
 	$(DOCKER) sh -c 'go test -count=1 -coverprofile=coverage.out ./... >/dev/null && go tool cover -func=coverage.out | tail -1'
 
-fmt:
-	$(DOCKER) gofmt -w .
+fmt: ## format; FILES="a.go dir/" limits it to your own files
+	$(DOCKER) gofmt -w $(FILES)
 
 fmt-check:
 	$(DOCKER) sh -c 'out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi'

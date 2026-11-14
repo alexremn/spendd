@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/alexremn/spendd/internal/analyze"
 	"github.com/alexremn/spendd/internal/pricing"
@@ -191,7 +192,7 @@ func writeSummary(b *strings.Builder, r *analyze.Result, t analyze.Totals) {
 	if len(r.Warnings) > 0 {
 		b.WriteString("\nWarnings:\n")
 		for _, w := range r.Warnings {
-			fmt.Fprintf(b, "  ! %s\n", w)
+			fmt.Fprintf(b, "  ! %s\n", clean(w))
 		}
 	}
 }
@@ -201,7 +202,8 @@ func writeGrid(b *strings.Builder, grid [][]string, firstNumeric int) {
 	widths := make([]int, len(grid[0]))
 	for _, line := range grid {
 		for i, cell := range line {
-			if n := len([]rune(cell)); n > widths[i] {
+			line[i] = clean(cell)
+			if n := len([]rune(line[i])); n > widths[i] {
 				widths[i] = n
 			}
 		}
@@ -222,6 +224,17 @@ func writeGrid(b *strings.Builder, grid [][]string, firstNumeric int) {
 		b.WriteString(strings.TrimRight(sb.String(), " "))
 		b.WriteString("\n")
 	}
+}
+
+// clean replaces control characters. Names come from telemetry, which is untrusted: without
+// this a crafted service or model name could inject terminal escape sequences.
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return unicode.ReplacementChar
+		}
+		return r
+	}, s)
 }
 
 // money renders USD with four decimals and thousands separators.
