@@ -100,7 +100,8 @@ type Result struct {
 // into billable types. Per the spec input includes cached tokens and output includes
 // reasoning tokens.
 type record struct {
-	res      source.Resource
+	res      source.Resource // who it is charged to
+	origin   string          // service.name of whoever reported it
 	emitter  [16]byte
 	provider string
 	model    string
@@ -135,14 +136,16 @@ func Run(b *source.Batch, opts Options) (*Result, error) {
 	c.fromStats(b.Stats)
 	warn := newWarnings()
 
-	spanWarn := warn
+	// With metrics forced, spans are not used: how they would have been selected and what
+	// is odd about them does not belong in the result.
+	spanCount, spanWarn := c, warn
 	if opts.CountFrom == CountMetrics {
-		spanWarn = newWarnings() // spans are not used: what is odd about them does not matter
+		spanCount, spanWarn = &Counting{}, newWarnings()
 	}
-	sel := selectSpans(b, c, spanWarn)
+	sel := selectSpans(b, spanCount, spanWarn)
 	calls := sel.counted
 	if opts.CountFrom == CountMetrics {
-		c.SpansNotSelected, calls = len(calls), nil
+		c.UsageSpans, c.SpansNotSelected, calls = spanCount.UsageSpans, len(calls), nil
 	}
 	covered := coveredBy(sel.services)
 	skip := func(r source.Resource) bool {
@@ -229,7 +232,7 @@ func spanRecords(calls []call, c *Counting, res *Result) []record {
 		}
 		res.observe(s.End)
 		recs = append(recs, record{
-			res: k.res, emitter: s.Emitter, provider: s.Provider,
+			res: k.res, origin: s.Resource.ServiceName, emitter: s.Emitter, provider: s.Provider,
 			model: model(s.ResponseModel, s.RequestModel), day: day(s.End), tokens: s.Tokens,
 		})
 	}
@@ -380,7 +383,7 @@ func add(agg map[bucket]int64, recs []record, signal string, found map[conventio
 		}
 		if (cv.read && t.CacheRead > 0) || (cv.write && t.CacheWrite > 0) || (cv.reasoning && t.Reasoning > 0) {
 			c.ExclusiveTotals++
-			exclusive[orUnknown(r.res.ServiceName)] = true
+			exclusive[orUnknown(r.origin)] = true
 		}
 		for i, n := range [...]int64{input, t.CacheRead, t.CacheWrite, output, t.Reasoning} {
 			if n == 0 {

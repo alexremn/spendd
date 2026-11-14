@@ -118,7 +118,8 @@ separately — *which span is the record* and *who is charged*:
 6. **One response, one bill.** Counted spans with the same `(provider, gen_ai.response.id)` count
    once; the earliest to end is kept. If trace context was lost between an application and its
    gateway, both report the response in separate traces: a duplicate from another service that
-   encloses the kept span in time is its caller, and gets the attribution.
+   encloses the kept span in time is its caller and is charged (the widest, if several). A
+   caller known from the trace itself is never overridden.
 
 Application retries are *not* de-duplicated: each attempt that reports tokens was billed.
 
@@ -126,7 +127,9 @@ What these rules cannot know, and say instead:
 
 - an outer span reports more tokens than the calls counted beneath it → an inner call is missing
   its usage, or the outer span has usage of its own (a hosted agent that also calls a traced
-  tool). A warning gives the size of the gap; the inner calls are what is counted;
+  tool). A warning gives the size of the gap; only the inner calls are counted. Totals are
+  compared in full, so a spec-following caller above a gateway that reports cache tokens
+  separately is not mistaken for a gap;
 - lost trace context without response IDs: two spans for one call in different traces are both
   counted.
 
@@ -151,7 +154,8 @@ What these rules cannot know, and say instead:
 
 **Never both.** `--count-from auto` (default) picks one signal *per service*: spans if the service
 reports usage on spans at all, otherwise metrics. `spans` / `metrics` force one signal for
-everything. The signal used is recorded on every row.
+everything. The signal used is recorded on every row. Attribution to a caller needs spans:
+with `metrics` forced, a gateway's usage stays on the gateway.
 
 "Same service" is matched leniently on purpose: equal `service.name`, and no *conflicting*
 namespace or environment — an attribute missing on one signal is not a conflict. Trace and metric

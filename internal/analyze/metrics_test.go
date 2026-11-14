@@ -53,7 +53,7 @@ func legacy(p source.Point, res source.Resource) source.Point {
 }
 
 func recordOf(res source.Resource, provider, day string, t source.Tokens) record {
-	return record{res: res, emitter: emitter(res), provider: provider, model: "gpt-test", day: day, tokens: t}
+	return record{res: res, origin: res.ServiceName, emitter: emitter(res), provider: provider, model: "gpt-test", day: day, tokens: t}
 }
 
 func metricTotal(res source.Resource, day string, t source.Tokens) record {

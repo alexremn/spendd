@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/alexremn/spendd/internal/source"
 )
@@ -100,7 +101,7 @@ func selectSpans(b *source.Batch, c *Counting, warn *warnings) selection {
 			leafAt = append(leafAt, i)
 		}
 	}
-	warnShortfall(spans, above, around, leafAt, warn)
+	warnShortfall(spans, above, around, leafAt, conventions(evidence(spans)), warn)
 
 	sel.own = ownView(spans, above)
 	sel.counted = uniqueResponses(leaves, c)
@@ -252,11 +253,28 @@ func ownView(spans []source.Span, above []int) []source.Span {
 }
 
 // warnShortfall warns when excluded outer spans report more tokens than the calls counted
-// beneath them: an inner call is then missing its usage, or its span.
-func warnShortfall(spans []source.Span, above []int, around []bool, leafAt []int, warn *warnings) {
+// beneath them: an inner call is then missing its usage or its span, or the outer span has
+// usage of its own. Totals are compared in full — with the cached and reasoning tokens an
+// emitter reports separately added back — so that an outer span following the spec and an
+// inner one that does not are not mistaken for a gap.
+func warnShortfall(spans []source.Span, above []int, around []bool, leafAt []int, found map[conventionKey]convention, warn *warnings) {
+	gross := func(s source.Span) int64 {
+		t, cv := s.Tokens, found[conventionKey{s.Emitter, s.Provider}]
+		n := t.Input + t.Output
+		if cv.read {
+			n += t.CacheRead
+		}
+		if cv.write {
+			n += t.CacheWrite
+		}
+		if cv.reasoning {
+			n += t.Reasoning
+		}
+		return n
+	}
 	beneath := make([]int64, len(spans))
 	for _, i := range leafAt {
-		n := spans[i].Tokens.Input + spans[i].Tokens.Output
+		n := gross(spans[i])
 		for j, hops := above[i], 0; j >= 0 && hops < maxChecked; j, hops = above[j], hops+1 {
 			beneath[j] += n
 		}
@@ -264,14 +282,14 @@ func warnShortfall(spans []source.Span, above []int, around []bool, leafAt []int
 	var short int
 	var worst int64
 	for i, s := range spans {
-		reported := s.Tokens.Input + s.Tokens.Output
+		reported := gross(s)
 		if gap := reported - beneath[i]; around[i] && float64(gap) > crossCheckTolerance*float64(reported) {
 			short++
 			worst = max(worst, gap)
 		}
 	}
 	if short > 0 {
-		warn.add(fmt.Sprintf("%d agent or wrapper spans report more tokens than the calls counted beneath them (up to %d more on one span); an inner call may be missing its usage. The inner calls were counted",
+		warn.add(fmt.Sprintf("%d agent or wrapper spans report more tokens than the calls counted beneath them (up to %d more on one span): an inner call is missing its usage, or the outer span has usage of its own. Only the inner calls were counted",
 			short, worst))
 	}
 }
@@ -279,8 +297,9 @@ func warnShortfall(spans []source.Span, above []int, around []bool, leafAt []int
 // uniqueResponses keeps one call per provider response: a response is one billing event,
 // however many spans report it. The earliest to end is the closest to the provider and
 // is kept. When trace context was lost between an application and its gateway, both
-// report the response in separate traces; a span of another service that encloses the
-// kept one in time is its caller, and the call is attributed to that service.
+// report the response in separate traces: a duplicate from another service that encloses
+// the kept span in time is its caller and is charged, the widest one if there are several.
+// A caller known from the trace itself is never overridden.
 func uniqueResponses(leaves []call, c *Counting) []call {
 	sorted := slices.Clone(leaves)
 	slices.SortStableFunc(sorted, func(a, b call) int {
@@ -288,6 +307,7 @@ func uniqueResponses(leaves []call, c *Counting) []call {
 	})
 	type responseKey struct{ provider, id string }
 	kept := map[responseKey]int{}
+	enclosed := map[int]time.Time{} // start of the widest enclosing duplicate found so far
 	counted := make([]call, 0, len(sorted))
 	for _, l := range sorted {
 		if l.span.ResponseID == "" {
@@ -302,8 +322,16 @@ func uniqueResponses(leaves []call, c *Counting) []call {
 			continue
 		}
 		c.DuplicateResponses++
-		if first := counted[i].span; !l.span.Start.IsZero() && !first.Start.IsZero() && !l.span.Start.After(first.Start) {
-			counted[i].res = l.res // ends later and starts no later: it encloses the call
+		first := counted[i].span
+		_, reattributed := enclosed[i]
+		fromTrace := counted[i].res != first.Resource && !reattributed
+		encloses := !l.span.Start.IsZero() && !first.Start.IsZero() && !l.span.Start.After(first.Start)
+		if fromTrace || l.span.Resource == first.Resource || !encloses {
+			continue
+		}
+		if widest, ok := enclosed[i]; !ok || l.span.Start.Before(widest) {
+			enclosed[i] = l.span.Start
+			counted[i].res = l.res
 		}
 	}
 	return counted

@@ -245,7 +245,7 @@ func toRecords(sums map[recordKey]kindSums) ([]record, error) {
 			}
 			n[kind] = int64(r)
 		}
-		out = append(out, record{res: k.res, emitter: k.emitter, provider: k.provider, model: k.model, day: k.day, tokens: source.Tokens{
+		out = append(out, record{res: k.res, origin: k.res.ServiceName, emitter: k.emitter, provider: k.provider, model: k.model, day: k.day, tokens: source.Tokens{
 			Input: n[source.KindInput], Output: n[source.KindOutput], CacheRead: n[source.KindCacheRead],
 			CacheWrite: n[source.KindCacheWrite], Reasoning: n[source.KindReasoning],
 		}})

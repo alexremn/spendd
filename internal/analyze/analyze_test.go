@@ -1338,3 +1338,96 @@ func TestSpanWarningsAreSilentWhenMetricsAreForced(t *testing.T) {
 	// With metrics forced the spans are not used, so what is odd about them is noise.
 	noWarningWith(t, run(t, agentOverOneTurn(), Options{CountFrom: CountMetrics}).Warnings, shortfall)
 }
+
+func TestResponseDedupKeepsTheCallerKnownFromTheTrace(t *testing.T) {
+	at := func(s int) time.Time { return time.Date(2026, 3, 1, 10, 0, s, 0, time.UTC) }
+	timed := func(s source.Span, start, end int) source.Span { s.Start, s.End = at(start), at(end); return s }
+	gateway := func(n, parent, trace byte, start, end int) source.Span {
+		return timed(of(withResponse(inTrace(span(n, parent, "chat", 1000, 100), trace), "R"), svcB), start, end)
+	}
+	other := func(n, trace byte, r source.Resource, start, end int) source.Span {
+		return timed(of(withResponse(inTrace(span(n, 0, "chat", 1000, 100), trace), "R"), r), start, end)
+	}
+	charged := func(service string) map[string]int64 {
+		return map[string]int64{service + "/openai/gpt-test/input": 1000, service + "/openai/gpt-test/output": 100}
+	}
+	tests := []struct {
+		name       string
+		batch      *source.Batch
+		want       map[string]int64
+		duplicates int
+	}{
+		{
+			// The gateway logs the response a second time in a trace of its own, and that
+			// span happens to enclose the first: the app is still the caller.
+			name: "a later span of the gateway itself does not take the call back",
+			batch: batch(
+				timed(of(span(1, 0, "chat", 1000, 100), svcA), 0, 5),
+				gateway(2, 1, 1, 2, 3),
+				gateway(3, 0, 2, 1, 4),
+			),
+			want: charged("a"), duplicates: 1,
+		},
+		{
+			name:  "an enclosing span of the same service changes nothing",
+			batch: batch(gateway(1, 0, 1, 2, 3), gateway(2, 0, 2, 1, 4)),
+			want:  charged("b"), duplicates: 1,
+		},
+		{
+			name:  "of two enclosing services the widest is the caller, also when they end together",
+			batch: batch(gateway(1, 0, 1, 3, 4), other(2, 2, svcA, 2, 5), other(3, 3, svcC, 0, 5)),
+			want:  charged("c"), duplicates: 2,
+		},
+		{
+			name:  "of two enclosing services the widest is the caller, whichever ends first",
+			batch: batch(gateway(1, 0, 1, 3, 4), other(2, 2, svcC, 0, 5), other(3, 3, svcA, 2, 6)),
+			want:  charged("c"), duplicates: 2,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := run(t, tt.batch, Options{})
+			if got := rowsBy(res.Rows); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("rows = %v\nwant   %v", got, tt.want)
+			}
+			if c := res.Counting; c.SpansCounted != 1 || c.DuplicateResponses != tt.duplicates {
+				t.Errorf("counting = %+v, want one call and %d duplicate responses", c, tt.duplicates)
+			}
+		})
+	}
+}
+
+// An application whose client follows the spec (input includes cached tokens) behind a
+// gateway that passes the provider's numbers through (input without them): the usual
+// prompt-caching setup. The two describe the same tokens.
+func TestInclusiveCallerOverExclusiveGateway(t *testing.T) {
+	app := of(span(1, 0, "chat", 10_000, 500), svcA)
+	app.Tokens.CacheRead = 8000
+	gateway := withResponse(of(span(2, 1, "chat", 2000, 500), svcB), "R")
+	gateway.Tokens.CacheRead = 8000
+
+	res := run(t, batch(app, gateway), Options{})
+
+	want := map[string]int64{"a/openai/gpt-test/input": 2000, "a/openai/gpt-test/cache_read": 8000, "a/openai/gpt-test/output": 500}
+	if got := rowsBy(res.Rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("rows = %v\nwant   %v", got, want)
+	}
+	noWarningWith(t, res.Warnings, "report more tokens than the calls counted beneath them")
+	// The gateway is the one that reports exclusive totals, not the service charged for them.
+	if w := warningWith(t, res.Warnings, "totals that exclude cached or reasoning tokens were reported by"); !strings.Contains(w, "reported by b;") {
+		t.Errorf("warning %q should name the reporting service b, not the charged one", w)
+	}
+}
+
+func TestMetricsModeReportsNoSpanSelection(t *testing.T) {
+	b := batch(of(span(1, 0, "chat", 1000, 100), svcA), withResponse(of(span(2, 1, "chat", 1000, 100), svcB), "R"))
+
+	c := run(t, b, Options{CountFrom: CountMetrics}).Counting
+
+	if c.UsageSpans != 2 || c.SpansNotSelected != 1 {
+		t.Errorf("usage spans = %d, not selected = %d; want 2 and 1", c.UsageSpans, c.SpansNotSelected)
+	}
+	if c.SpansCounted != 0 || c.WrapperSpans != 0 || c.AggregateSpans != 0 || c.DownstreamSpans != 0 || c.DuplicateSpans != 0 || c.DuplicateResponses != 0 {
+		t.Errorf("counting = %+v: spans were not used, so nothing about their selection should be reported", c)
+	}
+}
