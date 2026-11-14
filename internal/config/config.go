@@ -14,15 +14,17 @@ import (
 const maxFileBytes = 8 << 20
 
 // Teams loads teams.yaml. An empty path means no team mapping.
-func Teams(path string) (*attribution.Resolver, error) {
+func Teams(path string) (*attribution.Rules, error) {
 	if path == "" {
 		return nil, nil
 	}
-	data, err := read(path)
+	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open config file: %w", err)
 	}
-	r, err := attribution.Parse(data)
+	defer f.Close()
+	// Load applies its own, smaller size limit.
+	r, err := attribution.Load(f)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}

@@ -17,7 +17,7 @@ var wantFocusHeader = []string{
 	"ChargePeriodStart", "ChargePeriodEnd", "ConsumedQuantity", "ConsumedUnit",
 	"ListCost", "ListUnitPrice", "PricingQuantity", "PricingUnit",
 	"ServiceCategory", "ServiceSubcategory", "ServiceProviderName", "Tags",
-	"x_Team", "x_ServiceName", "x_ServiceNamespace", "x_K8sNamespace", "x_Environment",
+	"x_Team", "x_Unassigned", "x_ServiceName", "x_ServiceNamespace", "x_K8sNamespace", "x_Environment",
 	"x_GenAiProviderName", "x_GenAiModel", "x_GenAiTokenType", "x_CostSource",
 	"x_PriceRef", "x_PriceTableVersion", "x_Signal", "x_SemconvSchemaUrl",
 }
@@ -65,7 +65,7 @@ func TestFocusCSVRecords(t *testing.T) {
 		"ServiceCategory": "AI and Machine Learning", "ServiceSubcategory": "Generative AI",
 		"ServiceProviderName": "anthropic",
 		"Tags":                `{"environment":"prod","k8s_namespace":"payments","service":"checkout-api","team":"payments"}`,
-		"x_Team":              "payments", "x_ServiceName": "checkout-api", "x_ServiceNamespace": "",
+		"x_Team":              "payments", "x_Unassigned": "false", "x_ServiceName": "checkout-api", "x_ServiceNamespace": "",
 		"x_K8sNamespace": "payments", "x_Environment": "prod",
 		"x_GenAiProviderName": "anthropic", "x_GenAiModel": "claude-sonnet-5-5", "x_GenAiTokenType": "input",
 		"x_CostSource": "telemetry-estimate", "x_PriceRef": "anthropic/claude-sonnet-5-5",
@@ -78,7 +78,7 @@ func TestFocusCSVRecords(t *testing.T) {
 	}
 	unpriced := map[string]string{
 		"ListCost": "", "ListUnitPrice": "", "x_PriceRef": "", "ConsumedQuantity": "60000", "PricingQuantity": "0.06",
-		"Tags": `{"service":"lab","team":"(unassigned)"}`,
+		"Tags": `{"service":"lab","team":"(unassigned)"}`, "x_Unassigned": "true",
 	}
 	for col, want := range unpriced {
 		if got := recs[1][col]; got != want {

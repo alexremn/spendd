@@ -1,13 +1,13 @@
-# Demo team mapping: resource attributes -> team. First matching team wins.
+# Demo team mapping: resource attributes -> team. First matching rule wins.
 version: 1
-teams:
-  - name: payments
+rules:
+  - owner: payments
     match:
-      - k8s.namespace.name: payments
-  - name: support
+      k8s.namespace.name: [payments]
+  - owner: support
     match:
-      - service.name: "support-*"
-  - name: search
+      service.name: ["support-*"]
+  - owner: search
     match:
-      - k8s.namespace.name: search
-        deployment.environment.name: prod
+      k8s.namespace.name: [search]
+      deployment.environment.name: [prod]

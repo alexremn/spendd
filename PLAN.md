@@ -15,7 +15,7 @@ LLM tokens, and how much of the invoice is unattributed?" Design decisions live 
 | Token metric | new `gen_ai.client.inference.usage.*` counters first, `gen_ai.client.token.usage` as deprecated fallback | the brief's metric was removed from the pinned spec |
 | Billing export | Anthropic cost report JSON + a normalised CSV | best-documented provider export has no CSV; the CSV schema is ours so nothing is guessed |
 | FOCUS | v1.4 columns + `x_` columns | latest ratified; 1.5 (AI columns) is only a candidate |
-| `teams.yaml` | own minimal format | cardinalityd not available; isolated for later swap |
+| `teams.yaml` | cardinalityd's format: its `internal/attribution` copied unchanged | one file format for both tools; copied, not imported, as the brief asks. The spike began with its own format because cardinalityd did not exist yet |
 | Toolchain | everything through `make` in Docker | no host Go |
 
 ## Milestones

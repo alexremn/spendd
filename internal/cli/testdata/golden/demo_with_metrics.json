@@ -57,6 +57,7 @@
     {
       "day": "2026-11-10",
       "team": "payments",
+      "unassigned": false,
       "service": "checkout-api",
       "service_namespace": "",
       "k8s_namespace": "payments",
@@ -73,6 +74,7 @@
     {
       "day": "2026-11-10",
       "team": "payments",
+      "unassigned": false,
       "service": "checkout-api",
       "service_namespace": "",
       "k8s_namespace": "payments",
@@ -89,6 +91,7 @@
     {
       "day": "2026-11-10",
       "team": "payments",
+      "unassigned": false,
       "service": "checkout-api",
       "service_namespace": "",
       "k8s_namespace": "payments",
@@ -105,6 +108,7 @@
     {
       "day": "2026-11-10",
       "team": "payments",
+      "unassigned": false,
       "service": "checkout-api",
       "service_namespace": "",
       "k8s_namespace": "payments",
@@ -121,6 +125,7 @@
     {
       "day": "2026-11-10",
       "team": "payments",
+      "unassigned": false,
       "service": "checkout-api",
       "service_namespace": "",
       "k8s_namespace": "payments",
@@ -137,6 +142,7 @@
     {
       "day": "2026-11-10",
       "team": "support",
+      "unassigned": false,
       "service": "support-bot",
       "service_namespace": "",
       "k8s_namespace": "support",
@@ -153,6 +159,7 @@
     {
       "day": "2026-11-10",
       "team": "support",
+      "unassigned": false,
       "service": "support-bot",
       "service_namespace": "",
       "k8s_namespace": "support",
@@ -169,6 +176,7 @@
     {
       "day": "2026-11-10",
       "team": "support",
+      "unassigned": false,
       "service": "support-bot",
       "service_namespace": "",
       "k8s_namespace": "support",
@@ -185,6 +193,7 @@
     {
       "day": "2026-11-10",
       "team": "support",
+      "unassigned": false,
       "service": "support-bot",
       "service_namespace": "",
       "k8s_namespace": "support",
@@ -201,6 +210,7 @@
     {
       "day": "2026-11-10",
       "team": "support",
+      "unassigned": false,
       "service": "support-digest",
       "service_namespace": "",
       "k8s_namespace": "support",
@@ -217,6 +227,7 @@
     {
       "day": "2026-11-10",
       "team": "support",
+      "unassigned": false,
       "service": "support-digest",
       "service_namespace": "",
       "k8s_namespace": "support",
@@ -233,6 +244,7 @@
     {
       "day": "2026-11-10",
       "team": "support",
+      "unassigned": false,
       "service": "support-digest",
       "service_namespace": "",
       "k8s_namespace": "support",
@@ -249,6 +261,7 @@
     {
       "day": "2026-11-11",
       "team": "(unassigned)",
+      "unassigned": true,
       "service": "lab-notebook",
       "service_namespace": "",
       "k8s_namespace": "sandbox",
@@ -265,6 +278,7 @@
     {
       "day": "2026-11-11",
       "team": "(unassigned)",
+      "unassigned": true,
       "service": "lab-notebook",
       "service_namespace": "",
       "k8s_namespace": "sandbox",
@@ -281,6 +295,7 @@
     {
       "day": "2026-11-11",
       "team": "search",
+      "unassigned": false,
       "service": "search-ranker",
       "service_namespace": "",
       "k8s_namespace": "search",
@@ -297,6 +312,7 @@
     {
       "day": "2026-11-11",
       "team": "search",
+      "unassigned": false,
       "service": "search-ranker",
       "service_namespace": "",
       "k8s_namespace": "search",

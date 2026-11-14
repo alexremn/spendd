@@ -168,11 +168,48 @@ func TestAnalyzePriceOverridePricesUnknownModel(t *testing.T) {
 	}
 }
 
+// A teams file written for cardinalityd loads unchanged. Its metric label keys match nothing
+// here, which is said, and its default names the team of everything left over.
+func TestAnalyzeReadsCardinalitydTeamsFile(t *testing.T) {
+	const doc = `# Ownership rules for the demo: first match wins.
+version: 1
+default: unowned
+rules:
+  - owner: payments
+    match:
+      __name__: ["fixture_numeric_*", "fixture_path_*"]
+  - owner: platform
+    match:
+      env: [prod]
+`
+	path := filepath.Join(t.TempDir(), "teams.yaml")
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := analyzeOK(t, "--teams", path, "--group-by", "team", demoTracesFile)
+	for _, want := range []string{
+		"unowned",
+		"Unassigned: $0.6670 (100.0%) matched no team\n",
+		`teams file: rules match on "__name__", which is not a resource attribute spendd reads`,
+		`teams file: rules match on "env", which is not a resource attribute spendd reads`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	for _, notWant := range []string{"payments", "platform", "(unassigned)"} {
+		if strings.Contains(out, notWant) {
+			t.Errorf("output has %q:\n%s", notWant, out)
+		}
+	}
+}
+
 func TestAnalyzeRejectsBadTeamsFile(t *testing.T) {
 	dir := t.TempDir()
 	tests := []struct{ name, content string }{
-		{"wrong version", "version: 2\nteams: []\n"},
-		{"unknown attribute", "version: 1\nteams:\n  - name: x\n    match:\n      - k8s.pod.name: x\n"},
+		{"wrong version", "version: 2\nrules: []\n"},
+		{"rule without an owner", "version: 1\nrules:\n  - match:\n      service.name: [x]\n"},
+		{"the format spendd used before cardinalityd's", "version: 1\nteams:\n  - name: x\n    match:\n      - service.name: x\n"},
 		{"not YAML", "version: [\n"},
 		{"missing file", ""},
 	}

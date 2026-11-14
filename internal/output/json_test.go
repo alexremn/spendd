@@ -28,7 +28,7 @@ func sampleResult() *analyze.Result {
 				PriceRef: "anthropic/claude-sonnet-5-5", Signal: analyze.SignalSpans,
 			},
 			{
-				Day: "2026-11-11", Team: attribution.Unassigned, Service: "lab", Provider: "groq",
+				Day: "2026-11-11", Team: attribution.Unassigned, Unassigned: true, Service: "lab", Provider: "groq",
 				Model: "llama", TokenType: pricing.Output, Tokens: 60000, Signal: analyze.SignalSpans,
 			},
 		},
@@ -116,8 +116,8 @@ func TestJSONFieldSetAndOrder(t *testing.T) {
 		{"window", doc["window"], []string{"start", "end"}},
 		{"totals", doc["totals"], []string{"tokens", "cost_usd", "unpriced_tokens", "unassigned_cost_usd"}},
 		{"counting", doc["counting"], counting},
-		{"priced row", rows[0], []string{"day", "team", "service", "service_namespace", "k8s_namespace", "environment", "provider", "model", "token_type", "tokens", "cost_usd", "unpriced", "price_ref", "signal"}},
-		{"unpriced row", rows[1], []string{"day", "team", "service", "service_namespace", "k8s_namespace", "environment", "provider", "model", "token_type", "tokens", "cost_usd", "unpriced", "price_ref", "signal"}},
+		{"priced row", rows[0], []string{"day", "team", "unassigned", "service", "service_namespace", "k8s_namespace", "environment", "provider", "model", "token_type", "tokens", "cost_usd", "unpriced", "price_ref", "signal"}},
+		{"unpriced row", rows[1], []string{"day", "team", "unassigned", "service", "service_namespace", "k8s_namespace", "environment", "provider", "model", "token_type", "tokens", "cost_usd", "unpriced", "price_ref", "signal"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -149,11 +149,12 @@ type decoded struct {
 	} `json:"totals"`
 	Counting map[string]int `json:"counting"`
 	Rows     []struct {
-		Model    string  `json:"model"`
-		Tokens   int64   `json:"tokens"`
-		CostUSD  *string `json:"cost_usd"`
-		Unpriced bool    `json:"unpriced"`
-		PriceRef *string `json:"price_ref"`
+		Model      string  `json:"model"`
+		Unassigned bool    `json:"unassigned"`
+		Tokens     int64   `json:"tokens"`
+		CostUSD    *string `json:"cost_usd"`
+		Unpriced   bool    `json:"unpriced"`
+		PriceRef   *string `json:"price_ref"`
 	} `json:"rows"`
 	Warnings []string `json:"warnings"`
 }
@@ -198,6 +199,9 @@ func TestJSONValues(t *testing.T) {
 	}
 	if unpriced.CostUSD != nil || !unpriced.Unpriced || unpriced.PriceRef != nil {
 		t.Errorf("unpriced row: cost_usd and price_ref must be null and unpriced true, got %+v", unpriced)
+	}
+	if priced.Unassigned || !unpriced.Unassigned {
+		t.Errorf("unassigned = %v, %v; want false for the payments row and true for the lab row", priced.Unassigned, unpriced.Unassigned)
 	}
 	if !bytes.Contains(out, []byte(`"cost_usd": null`)) {
 		t.Errorf("unpriced cost is not written as null:\n%s", out)

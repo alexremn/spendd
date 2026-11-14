@@ -1027,17 +1027,61 @@ func TestModelPrefersResponseModel(t *testing.T) {
 	}
 }
 
-func TestTeamsAndTotals(t *testing.T) {
-	teams, err := attribution.Parse([]byte("version: 1\nteams:\n  - name: alpha\n    match:\n      - k8s.namespace.name: ns-a\n"))
+func loadTeams(t *testing.T, doc string) *attribution.Rules {
+	t.Helper()
+	teams, err := attribution.Load(strings.NewReader(doc))
 	if err != nil {
 		t.Fatal(err)
 	}
+	return teams
+}
+
+// A default names the team of what no rule matched; it does not make that cost assigned,
+// and a rule that happens to name the same owner does not make its cost unassigned.
+func TestTeamsDefaultIsStillUnassigned(t *testing.T) {
+	teams := loadTeams(t, "version: 1\ndefault: shared\nrules:\n  - owner: shared\n    match:\n      k8s.namespace.name: [ns-a]\n")
+	a := span(1, 0, "chat", 1_000_000, 0)
+	b := of(span(2, 0, "chat", 500_000, 0), svcB)
+	res := run(t, batch(a, b), Options{Teams: teams})
+
+	for _, row := range res.Rows {
+		if row.Team != "shared" || row.Unassigned != (row.Service == "b") {
+			t.Errorf("service %s: team %q, unassigned %v; want shared, and only b unassigned", row.Service, row.Team, row.Unassigned)
+		}
+	}
+	if tot := res.Totals(); pricing.Decimal(tot.Cost) != "3" || pricing.Decimal(tot.UnassignedCost) != "1" {
+		t.Errorf("cost %s, unassigned %s; want 3 and 1", pricing.Decimal(tot.Cost), pricing.Decimal(tot.UnassignedCost))
+	}
+}
+
+func TestTeamsWarnAboutKeysSpenddDoesNotRead(t *testing.T) {
+	const phrase = "teams file: rules match on"
+	teams := loadTeams(t, "version: 1\nrules:\n  - owner: x\n    match:\n      namespace: [ns-a]\n  - owner: y\n    match:\n      service.name: [a]\n")
+	res := run(t, batch(span(1, 0, "chat", 10, 0)), Options{Teams: teams})
+
+	if w := warningWith(t, res.Warnings, phrase); !strings.Contains(w, `"namespace"`) || strings.Contains(w, `"service.name"`) {
+		t.Errorf("warning = %q, want it to name only namespace", w)
+	}
+	if res.Rows[0].Team != "y" {
+		t.Errorf("team = %q, want y: the rule on an unread key never matches", res.Rows[0].Team)
+	}
+
+	known := loadTeams(t, "version: 1\nrules:\n  - owner: y\n    match:\n      service.name: [a]\n      service.namespace: [a]\n      k8s.namespace.name: [a]\n      deployment.environment.name: [a]\n")
+	noWarningWith(t, run(t, batch(span(1, 0, "chat", 10, 0)), Options{Teams: known}).Warnings, phrase)
+	noWarningWith(t, run(t, batch(span(1, 0, "chat", 10, 0)), Options{}).Warnings, phrase)
+}
+
+func TestTeamsAndTotals(t *testing.T) {
+	teams := loadTeams(t, "version: 1\nrules:\n  - owner: alpha\n    match:\n      k8s.namespace.name: [ns-a]\n")
 	a := span(1, 0, "chat", 1_000_000, 0)
 	b := of(span(2, 0, "chat", 500_000, 0), svcB)
 	res := run(t, batch(a, b), Options{Teams: teams})
 
 	if res.Rows[0].Team != attribution.Unassigned || res.Rows[1].Team != "alpha" {
 		t.Fatalf("teams = %q, %q; want unassigned first, then alpha", res.Rows[0].Team, res.Rows[1].Team)
+	}
+	if !res.Rows[0].Unassigned || res.Rows[1].Unassigned {
+		t.Errorf("unassigned = %v, %v; want true, false", res.Rows[0].Unassigned, res.Rows[1].Unassigned)
 	}
 	tot := res.Totals()
 	if tot.Tokens != 1_500_000 || pricing.Decimal(tot.Cost) != "3" || pricing.Decimal(tot.UnassignedCost) != "1" {

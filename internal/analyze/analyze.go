@@ -40,13 +40,14 @@ const Unknown = "(unknown)"
 type Options struct {
 	CountFrom CountFrom
 	Prices    *pricing.Table
-	Teams     *attribution.Resolver
+	Teams     *attribution.Rules
 }
 
 // Row is one cost bucket at full granularity.
 type Row struct {
 	Day              string // YYYY-MM-DD, UTC
 	Team             string
+	Unassigned       bool // no rule assigned a team: Team is the teams file's default, or attribution.Unassigned
 	Service          string
 	ServiceNamespace string
 	K8sNamespace     string
@@ -409,11 +410,38 @@ func list(names []string) string {
 	return strings.Join(names, ", ")
 }
 
+// attr looks up a resource attribute by its OTel name; "" means the resource lacks it.
+func attr(r source.Resource) func(key string) string {
+	return func(key string) string {
+		switch key {
+		case attribution.KeyServiceName:
+			return r.ServiceName
+		case attribution.KeyServiceNamespace:
+			return r.ServiceNamespace
+		case attribution.KeyK8sNamespace:
+			return r.K8sNamespace
+		case attribution.KeyEnvironment:
+			return r.Environment
+		}
+		return ""
+	}
+}
+
 // price turns buckets into rows: team, price lookup and cost.
 func price(agg map[bucket]int64, opts Options, warn *warnings) ([]Row, error) {
 	type unpricedKey struct{ provider, model, reason string }
 	unpriced := map[unpricedKey]int64{}
-	teams := map[source.Resource]string{}
+	type owner struct {
+		team       string
+		unassigned bool
+	}
+	teams := map[source.Resource]owner{}
+	for _, key := range opts.Teams.Keys() {
+		if !slices.Contains(attribution.ResourceKeys, key) {
+			warn.add(fmt.Sprintf("teams file: rules match on %q, which is not a resource attribute spendd reads (%s); those rules never match",
+				key, strings.Join(attribution.ResourceKeys, ", ")))
+		}
+	}
 
 	rows := make([]Row, 0, len(agg))
 	var total int64
@@ -423,18 +451,14 @@ func price(agg map[bucket]int64, opts Options, warn *warnings) ([]Row, error) {
 		if total, overflow = addChecked(total, tokens); overflow {
 			return nil, fmt.Errorf("analyze: token count overflow: the input claims more than %d tokens in total", int64(math.MaxInt64))
 		}
-		team, ok := teams[k.res]
+		o, ok := teams[k.res]
 		if !ok {
-			team = opts.Teams.Team(map[string]string{
-				attribution.KeyServiceName:      k.res.ServiceName,
-				attribution.KeyServiceNamespace: k.res.ServiceNamespace,
-				attribution.KeyK8sNamespace:     k.res.K8sNamespace,
-				attribution.KeyEnvironment:      k.res.Environment,
-			})
-			teams[k.res] = team
+			team, assigned := opts.Teams.Team(attr(k.res))
+			o = owner{team, !assigned}
+			teams[k.res] = o
 		}
 		row := Row{
-			Day: k.day, Team: team,
+			Day: k.day, Team: o.team, Unassigned: o.unassigned,
 			Service: k.res.ServiceName, ServiceNamespace: k.res.ServiceNamespace,
 			K8sNamespace: k.res.K8sNamespace, Environment: k.res.Environment,
 			Provider: orUnknown(k.provider), Model: orUnknown(k.model),
@@ -538,7 +562,7 @@ type Totals struct {
 	Tokens         int64
 	Cost           *big.Rat // priced tokens only
 	UnpricedTokens int64
-	UnassignedCost *big.Rat // cost of rows no team claims
+	UnassignedCost *big.Rat // cost of the rows flagged Unassigned
 }
 
 // Totals sums the rows.
@@ -551,7 +575,7 @@ func (r *Result) Totals() Totals {
 			continue
 		}
 		t.Cost.Add(t.Cost, row.Cost)
-		if row.Team == attribution.Unassigned {
+		if row.Unassigned {
 			t.UnassignedCost.Add(t.UnassignedCost, row.Cost)
 		}
 	}

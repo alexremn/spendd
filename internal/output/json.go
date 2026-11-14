@@ -91,6 +91,7 @@ type countingJSON struct {
 type rowJSON struct {
 	Day              string            `json:"day"`
 	Team             string            `json:"team"`
+	Unassigned       bool              `json:"unassigned"`
 	Service          string            `json:"service"`
 	ServiceNamespace string            `json:"service_namespace"`
 	K8sNamespace     string            `json:"k8s_namespace"`
@@ -146,7 +147,7 @@ func JSON(w io.Writer, r *analyze.Result) error {
 
 func newRowJSON(row analyze.Row) rowJSON {
 	out := rowJSON{
-		Day: row.Day, Team: row.Team,
+		Day: row.Day, Team: row.Team, Unassigned: row.Unassigned,
 		Service: row.Service, ServiceNamespace: row.ServiceNamespace,
 		K8sNamespace: row.K8sNamespace, Environment: row.Environment,
 		Provider: row.Provider, Model: row.Model,

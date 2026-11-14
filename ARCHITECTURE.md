@@ -27,9 +27,10 @@ spendd is a stateless CLI: OTLP in, cost statement out. No server, no database, 
 | `internal/config` | strict YAML loading for user files | — |
 | `internal/gpu` | interface only (no collector yet) | — |
 
-Library-first: every package is usable without the CLI. `cardinalityd` was not available when this
-was written, so the layout follows the fallback in the brief; `teams.yaml` is isolated in
-`internal/attribution` so it can be swapped for the cardinalityd format without touching callers.
+Library-first: every package is usable without the CLI. The layout follows the fallback in the
+brief, because `cardinalityd` did not exist yet when it was chosen. `internal/attribution` is
+cardinalityd's package, copied and not imported: `attribution.go` and `pattern.go` and their tests
+are unchanged copies, and `team.go` holds what only spendd needs.
 
 ## Privacy invariant
 
@@ -227,16 +228,30 @@ long-context tiers and batch/priority tiers are not modelled. Reconciliation is 
 
 ```yaml
 version: 1
-teams:
-  - name: payments
-    match:                      # any matcher (OR); all keys inside one matcher (AND)
-      - k8s.namespace.name: "payments-*"
-      - service.name: checkout-api
-        deployment.environment.name: prod
+default: shared                 # optional
+rules:
+  - owner: payments
+    match:                      # every key must match; any one pattern of a key is enough
+      k8s.namespace.name: ["payments-*", billing]
+  - owner: payments
+    match:
+      service.name: [checkout-api]
+      deployment.environment.name: [prod]
 ```
 
-Keys: `service.name`, `service.namespace`, `k8s.namespace.name`, `deployment.environment.name`.
-Values are `path.Match` globs. First matching team in file order wins. No match → team `(unassigned)`.
+This is cardinalityd's format, so one file can serve both tools. The first matching rule in file
+order wins. `*` matches any run of bytes and every other byte is literal. An absent attribute
+never matches, not even `*`.
+
+- Keys: `service.name`, `service.namespace`, `k8s.namespace.name`, `deployment.environment.name`.
+  A rule on any other key can never match. It is a warning and not an error, so that a file whose
+  other rules use cardinalityd's metric labels still loads.
+- No match → the team is `default`, or `(unassigned)` when that is missing or blank. Either way
+  the row is flagged as unassigned, and that flag, not the team name, is what the unassigned total
+  sums. A rule may therefore name the same owner as `default` without its cost becoming
+  unassigned. A rule whose owner is `(unassigned)` leaves what it matches unassigned. The flag is
+  `unassigned` on JSON rows and `x_Unassigned` in the CSV.
+- The file is limited to 1 MiB and 10,000 rules, and YAML aliases are refused.
 
 Three different words, three different things:
 

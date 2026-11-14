@@ -28,7 +28,7 @@ var focusColumns = []string{
 	"ChargePeriodStart", "ChargePeriodEnd", "ConsumedQuantity", "ConsumedUnit",
 	"ListCost", "ListUnitPrice", "PricingQuantity", "PricingUnit",
 	"ServiceCategory", "ServiceSubcategory", "ServiceProviderName", "Tags",
-	"x_Team", "x_ServiceName", "x_ServiceNamespace", "x_K8sNamespace", "x_Environment",
+	"x_Team", "x_Unassigned", "x_ServiceName", "x_ServiceNamespace", "x_K8sNamespace", "x_Environment",
 	"x_GenAiProviderName", "x_GenAiModel", "x_GenAiTokenType", "x_CostSource",
 	"x_PriceRef", "x_PriceTableVersion", "x_Signal", "x_SemconvSchemaUrl",
 }
@@ -77,7 +77,7 @@ func focusRecord(row analyze.Row, priceTable string) ([]string, error) {
 		pricing.Decimal(big.NewRat(row.Tokens, tokensPerPricingUnit)), "1000000 Tokens",
 		"AI and Machine Learning", "Generative AI",
 		csvCell(row.Provider), csvCell(focusTags(row)),
-		csvCell(row.Team), csvCell(row.Service), csvCell(row.ServiceNamespace),
+		csvCell(row.Team), strconv.FormatBool(row.Unassigned), csvCell(row.Service), csvCell(row.ServiceNamespace),
 		csvCell(row.K8sNamespace), csvCell(row.Environment),
 		csvCell(row.Provider), csvCell(row.Model), csvCell(string(row.TokenType)),
 		"telemetry-estimate",

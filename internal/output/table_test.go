@@ -47,7 +47,7 @@ func containsAll(s string, parts []string) bool {
 }
 
 func row(team, service, model string, typ pricing.TokenType, tokens int64, cost *big.Rat) analyze.Row {
-	return analyze.Row{Day: "2026-11-10", Team: team, Service: service, Provider: "p", Model: model, TokenType: typ, Tokens: tokens, Cost: cost}
+	return analyze.Row{Day: "2026-11-10", Team: team, Unassigned: team == attribution.Unassigned, Service: service, Provider: "p", Model: model, TokenType: typ, Tokens: tokens, Cost: cost}
 }
 
 func TestTableGroupsSumAndMark(t *testing.T) {

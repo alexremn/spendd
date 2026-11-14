@@ -124,23 +124,36 @@ Details and the reasoning behind each rule: [ARCHITECTURE.md](ARCHITECTURE.md#co
 | | |
 |---|---|
 | **unpriced** | tokens were seen, but the price table has no price for them. Shown loudly, excluded from totals, never zero. |
-| **unassigned** | cost was computed, but no team in `teams.yaml` matches the resource. |
+| **unassigned** | cost was computed, but no rule in `teams.yaml` matches the resource. |
 | **unattributed** | the provider billed it, telemetry does not explain it. Only `reconcile` can tell you this. |
 
 ## teams.yaml
 
+The format is the one [cardinalityd](https://github.com/alexremn/cardinalityd) reads with
+`--teams`: ordered rules, the first match wins.
+
 ```yaml
 version: 1
-teams:
-  - name: payments
-    match:                       # any matcher (OR); all keys inside one matcher (AND)
-      - k8s.namespace.name: "payments-*"
-      - service.name: checkout-api
-        deployment.environment.name: prod
+default: shared                  # optional: the team of what no rule matches
+rules:
+  - owner: payments
+    match:                       # every key must match; any one pattern of a key is enough
+      k8s.namespace.name: ["payments-*", billing]
+  - owner: payments              # another rule for the same owner
+    match:
+      service.name: [checkout-api]
+      deployment.environment.name: [prod]
 ```
 
 Keys: `service.name`, `service.namespace`, `k8s.namespace.name`, `deployment.environment.name`.
-Values are globs. First matching team wins.
+`*` matches any run of characters and everything else is literal. A resource that lacks an
+attribute never matches a rule on it, not even `*`.
+
+- Without `default`, what no rule matches is shown as team `(unassigned)`. With it, the team
+  has that name, and its cost still counts as unassigned. JSON rows carry `unassigned` and the
+  CSV `x_Unassigned`, so those rows can be found whatever the team is called.
+- A rule on any other key never matches and is reported as a warning: it is a typo, or a metric
+  label in a file shared with cardinalityd.
 
 ## Prices
 

@@ -1,82 +1,249 @@
 package attribution
 
 import (
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
 
-const doc = `
-version: 1
-teams:
-  - name: payments
+const sampleRules = `version: 1
+default: nobody
+rules:
+  - owner: payments
     match:
-      - k8s.namespace.name: "payments-*"
-      - service.name: checkout-api
-        deployment.environment.name: prod
-  - name: platform
+      dept: [payments, billing-*]
+  - owner: platform
     match:
-      - service.namespace: infra
-      - service.name: "*"
-        deployment.environment.name: prod
+      app: [gateway, proxy]
+      env: ["prod-*"]
+  - owner: prod-catch-all
+    match:
+      env: ["prod-*"]
 `
 
-func TestTeam(t *testing.T) {
-	r, err := Parse([]byte(doc))
+func mustLoad(t *testing.T, src string) *Rules {
+	t.Helper()
+	r, err := Load(strings.NewReader(src))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Load() error = %v", err)
 	}
+	return r
+}
+
+func lookupIn(values map[string]string) func(string) string {
+	return func(key string) string { return values[key] }
+}
+
+func TestOwner_EvaluatesRulesInOrder(t *testing.T) {
+	r := mustLoad(t, sampleRules)
 	tests := []struct {
-		name  string
-		attrs map[string]string
-		want  string
+		name   string
+		values map[string]string
+		want   string
 	}{
-		{"glob on namespace", map[string]string{"k8s.namespace.name": "payments-eu"}, "payments"},
-		{"glob needs the full value to match", map[string]string{"k8s.namespace.name": "x-payments-eu"}, Unassigned},
-		{"all keys of a matcher must match", map[string]string{"service.name": "checkout-api", "deployment.environment.name": "prod"}, "payments"},
-		{"one key of a matcher is not enough", map[string]string{"service.name": "checkout-api", "deployment.environment.name": "dev"}, Unassigned},
-		{"first team in file order wins", map[string]string{"service.name": "checkout-api", "deployment.environment.name": "prod", "service.namespace": "infra"}, "payments"},
-		{"second matcher of a later team", map[string]string{"service.name": "anything", "deployment.environment.name": "prod"}, "platform"},
-		{"star also matches a missing attribute", map[string]string{"deployment.environment.name": "prod"}, "platform"},
-		{"nothing matches", map[string]string{"service.name": "lab"}, Unassigned},
-		{"no attributes", nil, Unassigned},
+		{"literal pattern", map[string]string{"dept": "payments"}, "payments"},
+		{"wildcard pattern", map[string]string{"dept": "billing-eu"}, "payments"},
+		{"wildcard needs its literal prefix", map[string]string{"dept": "billing"}, "nobody"},
+		{"every key must match", map[string]string{"app": "gateway", "env": "prod-eu"}, "platform"},
+		{"any pattern of a key may match", map[string]string{"app": "proxy", "env": "prod-us"}, "platform"},
+		{"one failing key fails the rule", map[string]string{"app": "gateway", "env": "dev"}, "nobody"},
+		{"later rule matches when earlier fails", map[string]string{"app": "other", "env": "prod-us"}, "prod-catch-all"},
+		{"first match wins", map[string]string{"dept": "payments", "app": "gateway", "env": "prod-1"}, "payments"},
+		{"no values falls back to default", map[string]string{}, "nobody"},
+		{"empty value never matches", map[string]string{"dept": ""}, "nobody"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := r.Team(tt.attrs); got != tt.want {
-				t.Errorf("Team(%v) = %q, want %q", tt.attrs, got, tt.want)
+			// Act
+			got := r.Owner(lookupIn(tt.values))
+
+			// Assert
+			if got != tt.want {
+				t.Errorf("Owner(%v) = %q, want %q", tt.values, got, tt.want)
 			}
 		})
 	}
 }
 
-func TestNilResolver(t *testing.T) {
-	var r *Resolver
-	if got := r.Team(map[string]string{"service.name": "x"}); got != Unassigned {
-		t.Errorf("nil resolver = %q", got)
+func TestOwner_EmptyValueNeverMatchesStar(t *testing.T) {
+	r := mustLoad(t, "version: 1\nrules:\n  - owner: everyone\n    match:\n      k: [\"*\"]\n")
+
+	if got := r.Owner(lookupIn(map[string]string{"k": ""})); got != "" {
+		t.Errorf("Owner(k=\"\") = %q, want \"\"", got)
+	}
+	if got := r.Owner(lookupIn(map[string]string{"k": "x"})); got != "everyone" {
+		t.Errorf("Owner(k=x) = %q, want everyone", got)
 	}
 }
 
-func TestParseErrors(t *testing.T) {
-	tests := []struct{ name, doc, want string }{
-		{"wrong version", "version: 2\n", "version must be 1"},
-		{"missing version", "teams: []\n", "version must be 1"},
-		{"unknown top-level field", "version: 1\nteam: []\n", "team"},
-		{"missing name", "version: 1\nteams:\n  - match:\n      - service.name: a\n", "name is required"},
-		{"reserved name", "version: 1\nteams:\n  - name: (unassigned)\n    match:\n      - service.name: a\n", "reserved"},
-		{"duplicate team", "version: 1\nteams:\n  - name: a\n    match:\n      - service.name: a\n  - name: a\n    match:\n      - service.name: b\n", "duplicate team"},
-		{"no rules", "version: 1\nteams:\n  - name: a\n", "no match rules"},
-		{"empty matcher", "version: 1\nteams:\n  - name: a\n    match:\n      - {}\n", "match everything"},
-		{"unknown attribute", "version: 1\nteams:\n  - name: a\n    match:\n      - team.label: a\n", "unknown attribute"},
-		{"empty pattern", "version: 1\nteams:\n  - name: a\n    match:\n      - service.name: \"\"\n", "empty pattern"},
-		{"bad glob", "version: 1\nteams:\n  - name: a\n    match:\n      - service.name: \"[a\"\n", "bad pattern"},
-		{"not yaml", "{{{", "parse teams file"},
+func TestOwner_DefaultUnsetIsEmpty(t *testing.T) {
+	r := mustLoad(t, "version: 1\nrules:\n  - owner: a\n    match:\n      k: [v]\n")
+
+	if got := r.Owner(lookupIn(nil)); got != "" {
+		t.Errorf("Owner() = %q, want \"\"", got)
+	}
+}
+
+func TestOwner_LooksUpKeysInAscendingOrder(t *testing.T) {
+	// Arrange
+	r := mustLoad(t, "version: 1\nrules:\n  - owner: a\n    match:\n      zeta: [\"*\"]\n      alpha: [\"*\"]\n      mid: [\"*\"]\n")
+	var calls []string
+	lookup := func(key string) string {
+		calls = append(calls, key)
+		return "x"
+	}
+
+	// Act
+	got := r.Owner(lookup)
+
+	// Assert
+	if got != "a" {
+		t.Errorf("Owner() = %q, want a", got)
+	}
+	if want := []string{"alpha", "mid", "zeta"}; !slices.Equal(calls, want) {
+		t.Errorf("lookup calls = %v, want %v", calls, want)
+	}
+}
+
+func TestRules_NilReceiver(t *testing.T) {
+	var r *Rules
+
+	if got := r.Owner(lookupIn(map[string]string{"k": "v"})); got != "" {
+		t.Errorf("nil Owner() = %q, want \"\"", got)
+	}
+	if got := r.Keys(); got != nil {
+		t.Errorf("nil Keys() = %v, want nil", got)
+	}
+}
+
+func TestKeys_SortedAndUnique(t *testing.T) {
+	r := mustLoad(t, sampleRules)
+
+	got := r.Keys()
+
+	if want := []string{"app", "dept", "env"}; !slices.Equal(got, want) {
+		t.Errorf("Keys() = %v, want %v", got, want)
+	}
+	got[0] = "mutated"
+	if r.Keys()[0] != "app" {
+		t.Error("Keys() returned the internal slice")
+	}
+}
+
+func TestKeys_NoRules(t *testing.T) {
+	r := mustLoad(t, "version: 1\ndefault: someone\n")
+
+	if got := r.Keys(); len(got) != 0 {
+		t.Errorf("Keys() = %v, want empty", got)
+	}
+	if got := r.Owner(lookupIn(nil)); got != "someone" {
+		t.Errorf("Owner() = %q, want someone", got)
+	}
+}
+
+func manyRules(n int) string {
+	var b strings.Builder
+	b.WriteString("version: 1\nrules:\n")
+	for range n {
+		b.WriteString("  - {owner: o, match: {k: [v]}}\n")
+	}
+	return b.String()
+}
+
+func TestLoad_RuleLimit(t *testing.T) {
+	if _, err := Load(strings.NewReader(manyRules(maxRules))); err != nil {
+		t.Errorf("Load(%d rules) error = %v", maxRules, err)
+	}
+	_, err := Load(strings.NewReader(manyRules(maxRules + 1)))
+	if err == nil || !strings.Contains(err.Error(), "10000") {
+		t.Errorf("Load(%d rules) error = %v, want limit error", maxRules+1, err)
+	}
+}
+
+func TestLoad_RejectsInvalidFiles(t *testing.T) {
+	const ok = "  - owner: ok\n    match: {k: [v]}\n"
+	tests := []struct {
+		name string
+		src  string
+		want []string
+	}{
+		{"future version", "version: 2\nrules: []\n", []string{"version 2"}},
+		{"missing version", "rules: []\n", []string{"version 0"}},
+		{"empty owner", "version: 1\nrules:\n" + ok + "  - owner: \"\"\n    match: {k: [v]}\n", []string{"rule 2", "owner"}},
+		{"blank owner", "version: 1\nrules:\n  - owner: \"  \"\n    match: {k: [v]}\n", []string{"rule 1", "owner"}},
+		{"missing owner", "version: 1\nrules:\n  - match: {k: [v]}\n", []string{"rule 1", "owner"}},
+		{"missing match", "version: 1\nrules:\n" + ok + ok + "  - owner: a\n", []string{"rule 3", "match"}},
+		{"empty match", "version: 1\nrules:\n  - owner: a\n    match: {}\n", []string{"rule 1", "match"}},
+		{"empty pattern list", "version: 1\nrules:\n  - owner: a\n    match: {k: []}\n", []string{"rule 1", `"k"`, "no patterns"}},
+		{"null pattern list", "version: 1\nrules:\n  - owner: a\n    match: {k: ~}\n", []string{"rule 1", `"k"`, "no patterns"}},
+		{"empty pattern", "version: 1\nrules:\n  - owner: a\n    match: {k: [v, \"\"]}\n", []string{"rule 1", `"k"`, "empty pattern"}},
+		{"empty key", "version: 1\nrules:\n  - owner: a\n    match: {\"\": [v]}\n", []string{"rule 1", "empty key"}},
+		{"pattern is not a list", "version: 1\nrules:\n  - owner: a\n    match: {k: v}\n", []string{"attribution rules"}},
+		{"unknown top-level key", "version: 1\nteams: []\n", []string{"teams"}},
+		{"unknown rule key", "version: 1\nrules:\n  - owner: a\n    match: {k: [v]}\n    priority: 1\n", []string{"priority"}},
+		{"duplicate match key", "version: 1\nrules:\n  - owner: a\n    match:\n      k: [v]\n      k: [w]\n", []string{"attribution rules"}},
+		{"alias", "version: 1\nrules:\n  - owner: a\n    match: {k: &p [x, y]}\n  - owner: b\n    match: {j: *p}\n", []string{"line 6", "aliases"}},
+		{"merge key", "version: 1\nbase: &b {owner: a}\nrules:\n  - <<: *b\n    match: {k: [v]}\n", []string{"aliases"}},
+		{"multiple documents", "version: 1\n---\nversion: 1\n", []string{"multiple"}},
+		{"malformed second document", "version: 1\n---\nversion: [\n", []string{"after the first document"}},
+		{"empty input", "", []string{"empty"}},
+		{"syntax error", "version: [\n", []string{"attribution rules"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := Parse([]byte(tt.doc))
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Errorf("err = %v, want it to contain %q", err, tt.want)
+			// Act
+			r, err := Load(strings.NewReader(tt.src))
+
+			// Assert
+			if err == nil {
+				t.Fatalf("Load() = %v, want error containing %q", r, tt.want)
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q does not contain %q", err, w)
+				}
 			}
 		})
 	}
+}
+
+func TestLoad_SizeLimit(t *testing.T) {
+	src := "version: 1\n#" + strings.Repeat("x", maxFileBytes) + "\n"
+
+	_, err := Load(strings.NewReader(src))
+
+	if err == nil || !strings.Contains(err.Error(), "exceed") {
+		t.Errorf("Load() error = %v, want size error", err)
+	}
+}
+
+type failingReader struct{ err error }
+
+func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestLoad_WrapsReadError(t *testing.T) {
+	boom := errors.New("boom")
+
+	_, err := Load(failingReader{boom})
+
+	if !errors.Is(err, boom) {
+		t.Errorf("Load() error = %v, want it to wrap %v", err, boom)
+	}
+}
+
+func FuzzLoad(f *testing.F) {
+	f.Add(sampleRules)
+	f.Add(manyRules(3))
+	f.Add("version: 1\nrules:\n  - owner: a\n    match: {k: [\"*x*\", \"\"]}\n")
+	f.Fuzz(func(t *testing.T, src string) {
+		r, err := Load(strings.NewReader(src))
+		if err != nil {
+			return
+		}
+		if keys := r.Keys(); !slices.IsSorted(keys) {
+			t.Errorf("Keys() = %q is not sorted", keys)
+		}
+		r.Owner(func(key string) string { return key })
+	})
 }

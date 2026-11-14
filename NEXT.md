@@ -15,7 +15,7 @@ two or three teams: everything below was proven on synthetic fixtures only.
 - Counting once across re-deliveries, agent parents, framework wrappers, gateways, duplicate
   responses, and spans vs metrics; cache-read, cache-write and reasoning priced separately;
   unknown models loud and unpriced; every exclusion counted, every known hazard a warning.
-- `make demo` (about two minutes), `make check`, golden tests over six synthetic fixtures, fuzz
+- `make demo` (about two minutes), `make check`, golden tests over seven synthetic fixtures, fuzz
   targets for the decoders, and three independent reviews (Go, security, adversarial cost
   correctness) whose confirmed findings are fixed.
 
@@ -52,8 +52,9 @@ two or three teams: everything below was proven on synthetic fixtures only.
    none of those dimensions. Reconciliation to within 1% will be rare; the useful outputs are the
    size and direction of the gap, and which models have no telemetry at all.
 6. **The landscape was less empty than the pitch.** See below.
-7. **cardinalityd was not available**, so the layout follows the fallback in the brief and
-   `teams.yaml` is spendd's own minimal format, isolated in one package for a later swap.
+7. **cardinalityd did not exist yet** when the layout was chosen, so it follows the fallback in
+   the brief. `teams.yaml` started as spendd's own format and now is cardinalityd's: its
+   attribution package is copied in unchanged.
 
 ## Which gap is defensible
 
