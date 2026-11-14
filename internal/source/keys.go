@@ -3,7 +3,7 @@ package source
 // The complete allowlist of attribute keys whose values spendd extracts and keeps; in
 // particular no gen_ai.*.messages, gen_ai.prompt, gen_ai.completion,
 // gen_ai.system_instructions or tool call payloads. The only other reading of attributes
-// is seriesID in metrics.go: token metric points and their resources are hashed whole
+// is hashID in metrics.go: token metric points and their resources are hashed whole
 // into an opaque series identity, and nothing but the hash is kept.
 const (
 	// Resource attributes.

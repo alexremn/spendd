@@ -54,11 +54,18 @@ func Read(r io.Reader, b *Batch) error {
 	for n := 1; ; n++ {
 		var raw json.RawMessage
 		if err := dec.Decode(&raw); err != nil {
-			if errors.Is(err, io.EOF) {
+			var syntax *json.SyntaxError
+			switch {
+			case errors.Is(err, io.EOF):
 				return nil
+			case errors.As(err, &syntax), errors.Is(err, io.ErrUnexpectedEOF):
+				// Position only: the decoder's message quotes the offending character, and
+				// payloads can hold prompt text.
+				return fmt.Errorf("request %d: invalid JSON at byte %d", n, dec.InputOffset())
+			default:
+				// A failing reader (file, gzip stream): its errors carry no payload bytes.
+				return fmt.Errorf("request %d: read: %w", n, err)
 			}
-			// encoding/json errors carry an offset and at most one offending character.
-			return fmt.Errorf("request %d: invalid JSON: %w", n, err)
 		}
 		if err := b.AddJSON(raw); err != nil {
 			return fmt.Errorf("request %d: %w", n, err)

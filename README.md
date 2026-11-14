@@ -76,7 +76,9 @@ spendd analyze --source otlp-http --duration 5m --teams teams.yaml
 # point an OTLP/HTTP exporter at http://127.0.0.1:4318 (protobuf or JSON, gzip ok)
 ```
 
-The receiver is unauthenticated and plaintext. Keep it on loopback or a trusted network.
+The receiver is unauthenticated and plaintext: anyone who can reach it can add usage to your
+result or exhaust its memory. Keep it on loopback (the default) or a network you trust. Requests
+are limited to 4 MiB on the wire and 16 MiB decoded; refused requests are counted and reported.
 
 ## What it reads — and what it never reads
 
@@ -85,27 +87,36 @@ Development status). The pin is printed by `spendd version` and recorded in ever
 Deprecated names (`gen_ai.system`, `gen_ai.usage.prompt_tokens`, `gen_ai.usage.completion_tokens`,
 `gen_ai.usage.cache_creation.input_tokens`, the `gen_ai.client.token.usage` histogram) are accepted.
 
-**Prompt and completion content is never read, stored or printed.** Only an allowlist of
-attributes is copied out of each span ([`internal/source/keys.go`](internal/source/keys.go));
-span events and log records are dropped undecoded. A test feeds a canary string through every
-content-bearing field and every output format.
+**Prompt and completion content is never stored or printed.** Only the values of an allowlist of
+attributes are kept from each span or data point ([`internal/source/keys.go`](internal/source/keys.go));
+everything else in a decoded payload — other attributes, span events — is discarded without being
+read, and log payloads are not decoded at all. Errors never quote input. Tests feed a canary string
+through every content-bearing field, every output format and every error path.
 
 ## Counting tokens once
 
 Double counting is the usual way these numbers go wrong, so every exclusion is counted and shown.
 
 - Re-delivered spans (same trace and span ID) count once.
-- `invoke_agent` / workflow / tool spans that repeat their children's usage are skipped.
-- A span with a usage-reporting descendant (framework wrapping an SDK) is skipped.
+- Within a service the innermost span is the call: agent, workflow and framework spans that wrap
+  it are skipped. An agent span with nothing beneath it is counted — it is the only record.
+- Across services the caller wins: when your app calls an instrumented gateway, the app's span is
+  counted and attributed to the app's team, not the gateway's.
 - Two spans reporting the same `gen_ai.response.id` count once.
 - Application retries that each got a response **are** counted — they were billed.
-- Spans *or* metrics per service, never both. Cumulative counters are converted to deltas.
-- Spans are often sampled and metrics are not: when a service has both and they disagree by more
-  than 5%, you get a warning with both numbers instead of a silently low total.
-- Cache-read, cache-write and reasoning tokens are priced as their own types, after being
-  subtracted from the input/output totals that include them.
+- Spans *or* metrics per service, never both — also when the two pipelines label the service
+  slightly differently. Cumulative counters are converted to deltas, one counter per start time.
+- Cache-read, cache-write and reasoning tokens are priced as their own types. Whether a total
+  already includes them is taken from the spec unless the data proves otherwise.
 
-Details: [ARCHITECTURE.md](ARCHITECTURE.md#counting-tokens-once).
+What cannot be fixed is flagged instead of guessed:
+
+- spans are often sampled and metrics are not — when a service has both and they disagree by more
+  than 5%, or its metrics name a model no span reports, you get a warning with the numbers;
+- two instrumentation scopes emitting the same token metric, counters that go backwards, a
+  wrapper span that reports more than the calls beneath it, a capture that had to refuse requests.
+
+Details and the reasoning behind each rule: [ARCHITECTURE.md](ARCHITECTURE.md#counting-tokens-once).
 
 ## Three words that are easy to mix up
 
@@ -164,11 +175,14 @@ spendd reconcile --billing bill.json --teams teams.yaml genai.jsonl
 
 `group_by[]=description` is required: without it the report has no model. Concatenate pages into
 one file if `has_more` is true. Any other provider: reshape its export into
-`date,provider,model,cost_usd` and pass it as CSV.
+`date,provider,model,cost_usd` and pass it as CSV. A CSV covers only the days that have rows; add a
+row with an empty model and cost 0 for a day that was billed nothing.
 
 Per model and day you get billed, attributed, **unattributed** and a status
 (`matched` within 1%, `under_attributed`, `over_attributed`, `no_telemetry`, `unpriced`,
-`not_billed`). Costs that are not token costs (web search, code execution) are listed separately.
+`not_billed`, `credit`). The headline unattributed total is the sum of the gaps; telemetry that
+claims *more* than was billed for one model is reported separately and never hides a gap elsewhere.
+Costs that are not token costs (web search, code execution) are listed separately.
 Warnings from the analysis — dropped spans, a span/metric mismatch that suggests sampling — are
 repeated here, because they are usually the explanation for a gap.
 
@@ -183,6 +197,6 @@ repeated here, because they are usually the explanation for a gap.
 ## Not in the spike
 
 GPU cost collection (interface only in `internal/gpu`), budgets and `spendd diff`, serve mode, UI,
-enforcement. Limits worth knowing: metric-only services have no span-level dedupe; a trace split
-across separately analysed files cannot be de-duplicated across them; OTLP/gRPC is not supported
-(use OTLP/HTTP or the Collector file exporter).
+enforcement. Limits worth knowing: metric-only services have no span-level dedupe; spans of one
+trace must be in the same run to be related to each other; the bill is joined by exact model name;
+OTLP/gRPC is not supported (use OTLP/HTTP or the Collector file exporter).

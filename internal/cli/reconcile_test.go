@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -66,7 +68,7 @@ func TestReconcileCommandJSON(t *testing.T) {
 		if err := json.Unmarshal([]byte(out), &doc); err != nil {
 			t.Fatalf("%s: invalid JSON: %v", billing, err)
 		}
-		for k, want := range map[string]any{"billed_usd": "0.773", "attributed_usd": "0.373", "unattributed_usd": "0.4", "other_usd": "0.03", "out_of_scope_usd": "0.294"} {
+		for k, want := range map[string]any{"billed_usd": "0.773", "attributed_usd": "0.373", "unattributed_usd": "0.4", "over_attributed_usd": "0", "coverage": "0.4825", "credits_usd": "0", "other_usd": "0.03", "out_of_scope_usd": "0.294"} {
 			if doc.Totals[k] != want {
 				t.Errorf("%s: totals.%s = %v, want %v", billing, k, doc.Totals[k], want)
 			}
@@ -108,6 +110,42 @@ func TestReconcileCommandErrors(t *testing.T) {
 			}
 			if out != "" {
 				t.Errorf("stdout not empty: %s", out)
+			}
+		})
+	}
+}
+
+// A sparse file costs no disk; reading it costs the cap in memory once per case.
+func TestReadBillingEnforcesTheSizeCap(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		size    int64
+		wantErr bool
+	}{
+		{"at the cap", maxBillingBytes, false},
+		{"one byte over", maxBillingBytes + 1, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "bill.csv")
+			f, err := os.Create(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Truncate(tt.size); err != nil {
+				t.Fatal(err)
+			}
+			f.Close()
+
+			data, err := readBilling(path)
+
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "larger than 64 MiB") {
+					t.Errorf("error = %v, want the size cap", err)
+				}
+				return
+			}
+			if err != nil || int64(len(data)) != tt.size {
+				t.Errorf("read %d bytes, err %v; want %d bytes", len(data), err, tt.size)
 			}
 		})
 	}

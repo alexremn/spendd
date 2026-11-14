@@ -3,6 +3,7 @@ package reconcile
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"math/big"
 	"slices"
 	"sort"
@@ -22,6 +23,7 @@ const (
 	NoTelemetry     Status = "no_telemetry"     // billed, no telemetry at all
 	Unpriced        Status = "unpriced"         // billed, telemetry seen, but none of it has a price
 	NotBilled       Status = "not_billed"       // telemetry, nothing billed
+	Credit          Status = "credit"           // net billed amount is negative: a credit or refund, not usage
 )
 
 // tolerancePercent is how far attributed may be from billed, as a share of billed, and still
@@ -32,8 +34,8 @@ const tolerancePercent = 1
 // Row compares billed and attributed cost for one day, provider and model.
 type Row struct {
 	Day, Provider, Model             string
-	Billed, Attributed, Unattributed *big.Rat // Unattributed = Billed − Attributed
-	Coverage                         *big.Rat // Attributed ÷ Billed; nil when Billed is zero
+	Billed, Attributed, Unattributed *big.Rat // Unattributed = Billed − Attributed, negative when telemetry claims more
+	Coverage                         *big.Rat // Attributed ÷ Billed; nil unless Billed is positive
 	UnpricedTokens                   int64    // telemetry tokens for this key that had no price
 	Status                           Status
 }
@@ -44,18 +46,24 @@ type Other struct {
 	Cost                *big.Rat
 }
 
-// Report is the outcome of a reconciliation.
+// Report is the outcome of a reconciliation. The money totals are over rows that are not
+// credits. Shortfall and excess are summed separately, never netted: telemetry that
+// over-claims one model does not explain another model's bill.
 type Report struct {
-	Format                           string
-	Providers, Days                  []string
-	Rows                             []Row    // sorted by day, provider, model
-	Billed, Attributed, Unattributed *big.Rat // sums over Rows
-	Other                            []Other  // aggregated by day, provider, kind; sorted
-	OtherTotal                       *big.Rat
-	OutOfScope                       *big.Rat // priced telemetry cost on days or providers the export does not cover
-	UnpricedTokens                   int64    // in-scope telemetry tokens without a price
-	Warnings                         []string // sorted
-	PriceTableVersion                string
+	Format             string
+	Providers, Days    []string
+	Rows               []Row // sorted by day, provider, model
+	Billed, Attributed *big.Rat
+	Unattributed       *big.Rat // Σ max(Billed − Attributed, 0)
+	OverAttributed     *big.Rat // Σ max(Attributed − Billed, 0)
+	Coverage           *big.Rat // (Billed − Unattributed) ÷ Billed, the share of the bill telemetry explains; nil when Billed is zero
+	Credits            *big.Rat // Σ Billed of credit rows; negative
+	Other              []Other  // aggregated by day, provider, kind; sorted
+	OtherTotal         *big.Rat
+	OutOfScope         *big.Rat // priced telemetry cost on days or providers the export does not cover
+	UnpricedTokens     int64    // in-scope telemetry tokens without a price
+	Warnings           []string // sorted
+	PriceTableVersion  string
 }
 
 type key struct{ day, provider, model string }
@@ -70,27 +78,33 @@ func Run(res *analyze.Result, exp *Export) *Report {
 		Billed:            new(big.Rat),
 		Attributed:        new(big.Rat),
 		Unattributed:      new(big.Rat),
+		OverAttributed:    new(big.Rat),
+		Credits:           new(big.Rat),
 		OtherTotal:        new(big.Rat),
 		OutOfScope:        new(big.Rat),
 		PriceTableVersion: res.PriceTableVersion,
 	}
+	// Scope comes from the export, not its lines: a day without any cost still covers the
+	// provider, so its telemetry shows as not billed rather than out of scope.
+	providers := map[string]bool{}
+	for _, p := range exp.Providers {
+		providers[normalize(p)] = true
+	}
+	rep.Providers = slices.Sorted(maps.Keys(providers))
 	keys := map[key]*Row{}
-	providers := rep.bill(exp.Lines, keys)
-	rep.attribute(res.Rows, keys, providers)
+	rep.bill(exp.Lines, keys)
+	dayGap := rep.attribute(res.Rows, keys, providers)
 	rep.compare(keys)
-	rep.warn(exp.Incomplete, res.Warnings)
+	rep.warn(exp.Incomplete, dayGap, res.Warnings)
 	return rep
 }
 
-// bill adds the billed side: token lines to keys, everything else to Other. It returns the
-// providers the export covers.
-func (rep *Report) bill(lines []Line, keys map[key]*Row) map[string]bool {
+// bill adds the billed side: token lines to keys, everything else to Other.
+func (rep *Report) bill(lines []Line, keys map[key]*Row) {
 	type otherKey struct{ day, provider, kind string }
 	others := map[otherKey]*big.Rat{}
-	providers := map[string]bool{}
 	for _, l := range lines {
 		p := normalize(l.Provider)
-		providers[p] = true
 		if m := normalize(l.Model); l.Kind == KindTokens && m != "" {
 			r := rowFor(keys, key{l.Day, p, m})
 			r.Billed.Add(r.Billed, l.Cost)
@@ -109,15 +123,11 @@ func (rep *Report) bill(lines []Line, keys map[key]*Row) map[string]bool {
 	slices.SortFunc(rep.Other, func(a, b Other) int {
 		return cmp.Or(strings.Compare(a.Day, b.Day), strings.Compare(a.Provider, b.Provider), strings.Compare(a.Kind, b.Kind))
 	})
-	for p := range providers {
-		rep.Providers = append(rep.Providers, p)
-	}
-	sort.Strings(rep.Providers)
-	return providers
 }
 
-// attribute adds the telemetry side for in-scope rows.
-func (rep *Report) attribute(rows []analyze.Row, keys map[key]*Row, providers map[string]bool) {
+// attribute adds the telemetry side for in-scope rows. It reports whether telemetry of a
+// covered provider fell on a day the export does not cover.
+func (rep *Report) attribute(rows []analyze.Row, keys map[key]*Row, providers map[string]bool) (dayGap bool) {
 	days := map[string]bool{}
 	for _, d := range rep.Days {
 		days[d] = true
@@ -125,6 +135,7 @@ func (rep *Report) attribute(rows []analyze.Row, keys map[key]*Row, providers ma
 	for _, r := range rows {
 		p := normalize(r.Provider)
 		if !providers[p] || !days[r.Day] {
+			dayGap = dayGap || providers[p]
 			if r.Cost != nil {
 				rep.OutOfScope.Add(rep.OutOfScope, r.Cost)
 			}
@@ -138,6 +149,7 @@ func (rep *Report) attribute(rows []analyze.Row, keys map[key]*Row, providers ma
 		}
 		row.Attributed.Add(row.Attributed, r.Cost)
 	}
+	return dayGap
 }
 
 func rowFor(keys map[key]*Row, k key) *Row {
@@ -153,23 +165,43 @@ func rowFor(keys map[key]*Row, k key) *Row {
 func (rep *Report) compare(keys map[key]*Row) {
 	for _, r := range keys {
 		r.Unattributed = new(big.Rat).Sub(r.Billed, r.Attributed)
-		if r.Billed.Sign() != 0 {
+		if r.Billed.Sign() > 0 {
 			r.Coverage = new(big.Rat).Quo(r.Attributed, r.Billed)
 		}
 		r.Status = status(r)
 		rep.Rows = append(rep.Rows, *r)
-		rep.Billed.Add(rep.Billed, r.Billed)
-		rep.Attributed.Add(rep.Attributed, r.Attributed)
+		rep.total(r)
 	}
-	rep.Unattributed.Sub(rep.Billed, rep.Attributed)
+	if rep.Billed.Sign() > 0 {
+		explained := new(big.Rat).Sub(rep.Billed, rep.Unattributed)
+		rep.Coverage = explained.Quo(explained, rep.Billed)
+	}
 	slices.SortFunc(rep.Rows, func(a, b Row) int {
 		return cmp.Or(strings.Compare(a.Day, b.Day), strings.Compare(a.Provider, b.Provider), strings.Compare(a.Model, b.Model))
 	})
 }
 
+// total adds a row to the report totals; credits are kept apart so they cannot shrink the
+// bill that telemetry is measured against.
+func (rep *Report) total(r *Row) {
+	if r.Status == Credit {
+		rep.Credits.Add(rep.Credits, r.Billed)
+		return
+	}
+	rep.Billed.Add(rep.Billed, r.Billed)
+	rep.Attributed.Add(rep.Attributed, r.Attributed)
+	if r.Unattributed.Sign() > 0 {
+		rep.Unattributed.Add(rep.Unattributed, r.Unattributed)
+	} else {
+		rep.OverAttributed.Sub(rep.OverAttributed, r.Unattributed)
+	}
+}
+
 func status(r *Row) Status {
 	billed, attributed := r.Billed.Sign(), r.Attributed.Sign()
 	switch {
+	case billed < 0:
+		return Credit
 	case billed > 0 && attributed == 0 && r.UnpricedTokens > 0:
 		return Unpriced
 	case billed > 0 && attributed == 0:
@@ -177,8 +209,7 @@ func status(r *Row) Status {
 	case billed == 0 && attributed > 0, billed == 0 && attributed == 0 && r.UnpricedTokens > 0:
 		return NotBilled
 	}
-	limit := new(big.Rat).Abs(r.Billed)
-	limit.Mul(limit, big.NewRat(tolerancePercent, 100))
+	limit := new(big.Rat).Mul(r.Billed, big.NewRat(tolerancePercent, 100))
 	switch diff := new(big.Rat).Abs(r.Unattributed); {
 	case diff.Cmp(limit) <= 0:
 		return Matched
@@ -190,7 +221,7 @@ func status(r *Row) Status {
 
 // warn collects the reconciliation's own warnings and carries over those of the analysis:
 // dropped spans or a sampling mismatch are usually the explanation for a gap.
-func (rep *Report) warn(incomplete bool, analysis []string) {
+func (rep *Report) warn(incomplete, dayGap bool, analysis []string) {
 	count := map[Status]int{}
 	for _, r := range rep.Rows {
 		count[r.Status]++
@@ -198,6 +229,9 @@ func (rep *Report) warn(incomplete bool, analysis []string) {
 	var w []string
 	if rep.OutOfScope.Sign() > 0 {
 		w = append(w, fmt.Sprintf("$%s of priced telemetry cost is for providers or days the billing export does not cover; it was not reconciled", pricing.Decimal(rep.OutOfScope)))
+	}
+	if dayGap && rep.Format == FormatCSV {
+		w = append(w, "telemetry of a billed provider falls on days the CSV bill has no rows for: a CSV covers only the days it lists; a row with an empty model and cost_usd 0 covers a day without cost")
 	}
 	if rep.UnpricedTokens > 0 {
 		w = append(w, fmt.Sprintf("%d in-scope telemetry tokens have no price, so attributed cost is understated; add the models with --prices", rep.UnpricedTokens))

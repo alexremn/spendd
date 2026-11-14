@@ -109,6 +109,11 @@ func TestParseCostReport(t *testing.T) {
 			wantDays:  []string{"2026-11-10"},
 		},
 		{
+			name:     "an export whose days have no cost still covers them",
+			input:    page(bucket("2026-11-10"), bucket("2026-11-11")),
+			wantDays: []string{"2026-11-10", "2026-11-11"},
+		},
+		{
 			name:      "unknown fields are ignored",
 			input:     `{"data":[{"starting_at":"2026-11-10T00:00:00Z","ending_at":"2026-11-11T00:00:00Z","new_field":1,"results":[{"amount":"1","currency":"USD","cost_type":"tokens","model":"m","future":{"x":[1]}}]}],"extra":true}`,
 			wantLines: []string{"2026-11-10 anthropic m tokens 0.01"},
@@ -124,6 +129,9 @@ func TestParseCostReport(t *testing.T) {
 			if exp.Format != FormatAnthropic {
 				t.Errorf("Format = %q, want %q", exp.Format, FormatAnthropic)
 			}
+			if want := []string{"anthropic"}; !slices.Equal(exp.Providers, want) {
+				t.Errorf("providers = %q, want %q", exp.Providers, want)
+			}
 			if got := lines(exp.Lines); !slices.Equal(got, tt.wantLines) {
 				t.Errorf("lines:\n got %q\nwant %q", got, tt.wantLines)
 			}
@@ -136,34 +144,60 @@ func TestParseCostReport(t *testing.T) {
 
 func TestParseCSV(t *testing.T) {
 	tests := []struct {
-		name      string
-		input     string
-		wantLines []string
-		wantDays  []string
+		name          string
+		input         string
+		wantLines     []string
+		wantDays      []string
+		wantProviders []string
 	}{
 		{
-			name:      "standard header",
-			input:     "date,provider,model,cost_usd,token_type\n2026-11-10,anthropic,claude-sonnet-5-5,0.2,output_tokens\n",
-			wantLines: []string{"2026-11-10 anthropic claude-sonnet-5-5 tokens 0.2"},
-			wantDays:  []string{"2026-11-10"},
+			name:          "standard header",
+			input:         "date,provider,model,cost_usd,token_type\n2026-11-10,anthropic,claude-sonnet-5-5,0.2,output_tokens\n",
+			wantLines:     []string{"2026-11-10 anthropic claude-sonnet-5-5 tokens 0.2"},
+			wantDays:      []string{"2026-11-10"},
+			wantProviders: []string{"anthropic"},
 		},
 		{
-			name:      "header is case-insensitive in any order and token_type is optional",
-			input:     "Cost_USD, MODEL ,Provider,DATE\n1.5,GPT-6.1-Sol,OpenAI,2026-11-11\n",
-			wantLines: []string{"2026-11-11 openai gpt-6.1-sol tokens 1.5"},
-			wantDays:  []string{"2026-11-11"},
+			name:          "header is case-insensitive in any order and token_type is optional",
+			input:         "Cost_USD, MODEL ,Provider,DATE\n1.5,GPT-6.1-Sol,OpenAI,2026-11-11\n",
+			wantLines:     []string{"2026-11-11 openai gpt-6.1-sol tokens 1.5"},
+			wantDays:      []string{"2026-11-11"},
+			wantProviders: []string{"openai"},
 		},
 		{
-			name:      "empty model is not token-attributable",
-			input:     "date,provider,model,cost_usd\n2026-11-10,anthropic,,0.03\n",
-			wantLines: []string{"2026-11-10 anthropic  other 0.03"},
-			wantDays:  []string{"2026-11-10"},
+			name:          "a UTF-8 byte order mark before the header is ignored",
+			input:         "\uFEFFdate,provider,model,cost_usd\n2026-11-10,anthropic,m,1\n",
+			wantLines:     []string{"2026-11-10 anthropic m tokens 1"},
+			wantDays:      []string{"2026-11-10"},
+			wantProviders: []string{"anthropic"},
 		},
 		{
-			name:      "negative credits and distinct sorted days",
-			input:     "date,provider,model,cost_usd\n2026-11-12,anthropic,m,-1.25\n2026-11-10,anthropic,m,2\n2026-11-12,anthropic,m,1\n",
-			wantLines: []string{"2026-11-12 anthropic m tokens -1.25", "2026-11-10 anthropic m tokens 2", "2026-11-12 anthropic m tokens 1"},
-			wantDays:  []string{"2026-11-10", "2026-11-12"},
+			name:          "empty model is not token-attributable",
+			input:         "date,provider,model,cost_usd\n2026-11-10,anthropic,,0.03\n",
+			wantLines:     []string{"2026-11-10 anthropic  other 0.03"},
+			wantDays:      []string{"2026-11-10"},
+			wantProviders: []string{"anthropic"},
+		},
+		{
+			name:          "a zero-cost row without a model covers its day and provider but adds no line",
+			input:         "date,provider,model,cost_usd\n2026-11-10,anthropic,m,1\n2026-11-11,anthropic,,0\n2026-11-12,OpenAI,,0.00\n",
+			wantLines:     []string{"2026-11-10 anthropic m tokens 1"},
+			wantDays:      []string{"2026-11-10", "2026-11-11", "2026-11-12"},
+			wantProviders: []string{"anthropic", "openai"},
+		},
+		{
+			name:          "a zero-cost row with a model is kept",
+			input:         "date,provider,model,cost_usd\n2026-11-10,anthropic,m,0\n",
+			wantLines:     []string{"2026-11-10 anthropic m tokens 0"},
+			wantDays:      []string{"2026-11-10"},
+			wantProviders: []string{"anthropic"},
+		},
+		{
+			name:          "negative credits and distinct sorted days",
+			input:         "date,provider,model,cost_usd\n2026-11-12,anthropic,m,-1.25\n2026-11-10,anthropic,m,2\n2026-11-12,anthropic,m,1\n",
+			wantLines:     []string{"2026-11-12 anthropic m tokens -1.25", "2026-11-10 anthropic m tokens 2", "2026-11-12 anthropic m tokens 1"},
+			wantDays:      []string{"2026-11-10", "2026-11-12"},
+			wantProviders: []string{"anthropic"},
 		},
 	}
 	for _, tt := range tests {
@@ -177,6 +211,9 @@ func TestParseCSV(t *testing.T) {
 			}
 			if !slices.Equal(exp.Days, tt.wantDays) {
 				t.Errorf("days = %q, want %q", exp.Days, tt.wantDays)
+			}
+			if !slices.Equal(exp.Providers, tt.wantProviders) {
+				t.Errorf("providers = %q, want %q", exp.Providers, tt.wantProviders)
 			}
 		})
 	}
@@ -221,7 +258,7 @@ func TestParseErrors(t *testing.T) {
 		{"csv: bad cost", FormatCSV, header + "2026-11-10,anthropic,m,$1.00\n", `line 2: cost_usd: amount "$1.00" is not a plain decimal`},
 		{"csv: wrong number of fields", FormatCSV, header + "2026-11-10,anthropic,m\n", "record on line 2: wrong number of fields"},
 		{"csv: empty file", FormatCSV, "", "csv: empty file"},
-		{"csv: header only", FormatCSV, header, "csv: the export covers no days"},
+		{"csv: header only", FormatCSV, header, "csv: the export covers no days: add a row per day; a row with an empty model and cost_usd 0 covers a day without cost"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

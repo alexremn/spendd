@@ -1,10 +1,16 @@
 # Everything runs in Docker; no host Go toolchain is needed.
-GO_IMAGE    ?= golang:1.27.4
+# Pinned by digest; bump the tag and the digest together.
+GO_IMAGE    ?= golang:1.27.4@sha256:5e8afd493a7124a8586e134d9b532731161d4b9becf9dee5a5956b107426f93d
 STATICCHECK ?= honnef.co/go/tools/cmd/staticcheck@v0.8.2
+GOVULNCHECK ?= golang.org/x/vuln/cmd/govulncheck@v1.9.0
 PKG         ?= ./...
 FILES       ?= .
 FUZZTIME    ?= 30s
-VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+# A tag name may hold shell metacharacters; keep only what a version needs.
+VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null | tr -cd 'A-Za-z0-9._+-')
+ifeq ($(VERSION),)
+VERSION := dev
+endif
 HOST_OS     := $(shell uname -s | tr '[:upper:]' '[:lower:]')
 HOST_ARCH   := $(shell uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
 
@@ -15,7 +21,7 @@ DOCKER := docker run --rm \
 	-e GOFLAGS=-buildvcs=false \
 	$(GO_IMAGE)
 
-.PHONY: build test cover fmt fmt-check vet lint check golden-update tidy demo fuzz
+.PHONY: build test cover fmt fmt-check vet lint vuln check golden-update tidy demo fuzz
 
 build: ## cross-compile a static binary for this host into bin/spendd
 	$(DOCKER) env CGO_ENABLED=0 GOOS=$(HOST_OS) GOARCH=$(HOST_ARCH) \
@@ -38,6 +44,9 @@ vet:
 
 lint:
 	$(DOCKER) go run $(STATICCHECK) ./...
+
+vuln: ## known vulnerabilities in the code paths we call (needs network)
+	$(DOCKER) go run $(GOVULNCHECK) ./...
 
 check: fmt-check vet lint test ## the gate: run before every commit
 

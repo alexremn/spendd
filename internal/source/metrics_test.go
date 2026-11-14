@@ -150,9 +150,13 @@ func TestAddMetricsEmbeddingsClass(t *testing.T) {
 func TestAddMetricsPointFields(t *testing.T) {
 	b := decodeMetrics(t, metricRequest(podAttrs, sumMetric(usageMetric+"input_tokens", 2, true, metricPoint(chatAttrs, `"asInt":"123"`))))
 	p := onePoint(t, b)
-	p.Series = [16]byte{}
+	if p.Series == ([16]byte{}) || p.Emitter == ([16]byte{}) || p.Series == p.Emitter {
+		t.Error("Series and Emitter must both be set, and differ")
+	}
+	p.Series, p.Emitter = [16]byte{}, [16]byte{}
 	want := source.Point{
 		Resource: source.Resource{ServiceName: "svc", K8sNamespace: "ns", Environment: "prod"},
+		Scope:    "test",
 		Family:   source.FamilyUsage, Kind: source.KindInput,
 		Provider: "anthropic", RequestModel: "m-req", ResponseModel: "m-resp",
 		Start: pointStart, Time: pointTime, Value: 123, Cumulative: true,
@@ -392,6 +396,48 @@ func TestAddMetricsSeries(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if (tt.id == base) != tt.same {
 				t.Errorf("series equal = %t, want %t", tt.id == base, tt.same)
+			}
+		})
+	}
+}
+
+func TestAddMetricsEmitter(t *testing.T) {
+	point := metricPoint(chatAttrs, `"asInt":"1"`)
+	emitter := func(resAttrs string, metric string) [16]byte {
+		t.Helper()
+		return onePoint(t, decodeMetrics(t, metricRequest(resAttrs, metric))).Emitter
+	}
+	otherPod := strings.Replace(podAttrs, "svc-0", "svc-1", 1)
+	if otherPod == podAttrs {
+		t.Fatal("test setup: podAttrs has no pod name to change")
+	}
+	input := emitter(podAttrs, sumMetric(usageMetric+"input_tokens", 2, true, point))
+	if got := emitter(podAttrs, sumMetric(usageMetric+"cache_read.input_tokens", 2, true, point)); got != input {
+		t.Error("two metrics of one resource and scope must share an emitter: their totals are split together")
+	}
+	if got := emitter(podAttrs, sumMetric(usageMetric+"input_tokens", 2, true, metricPoint(metricAttrs("gen_ai.token.modality", "image"), `"asInt":"1"`))); got != input {
+		t.Error("point attributes must not change the emitter")
+	}
+	if got := emitter(otherPod, sumMetric(usageMetric+"input_tokens", 2, true, point)); got == input {
+		t.Error("another pod must be another emitter")
+	}
+}
+
+func TestAddMetricsBoundsValues(t *testing.T) {
+	tests := []struct {
+		name      string
+		value     string
+		wantValid bool
+	}{
+		{"the largest accepted value", `"asDouble":1e15`, true},
+		{"above it", `"asDouble":1.0000001e15`, false},
+		{"the largest int64", `"asInt":"9223372036854775807"`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := decodeMetrics(t, metricRequest(podAttrs, sumMetric(usageMetric+"input_tokens", 1, true, metricPoint(chatAttrs, tt.value))))
+			if valid := len(b.Points) == 1 && b.Stats.InvalidPoints == 0; valid != tt.wantValid {
+				t.Errorf("points = %d, invalid = %d, want valid = %t", len(b.Points), b.Stats.InvalidPoints, tt.wantValid)
 			}
 		})
 	}

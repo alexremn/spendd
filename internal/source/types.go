@@ -51,7 +51,10 @@ type Link struct {
 // Span is a span that reported token usage.
 type Span struct {
 	Link
-	Resource      Resource
+	Resource Resource
+	// Emitter identifies the instrumentation instance: a hash of the full resource and the
+	// instrumentation scope. Usage from one emitter follows one reporting convention.
+	Emitter       [16]byte
 	Operation     string // gen_ai.operation.name, "" when absent
 	Provider      string // gen_ai.provider.name, legacy values normalised
 	RequestModel  string
@@ -94,7 +97,10 @@ type Point struct {
 	ResponseModel string
 	// Series identifies the time series: metric, full resource, scope and every point
 	// attribute, hashed. Points of one series are comparable; nothing else is.
-	Series     [16]byte
+	Series [16]byte
+	// Emitter is as on Span. Scope is the instrumentation scope name.
+	Emitter    [16]byte
+	Scope      string
 	Start      time.Time
 	Time       time.Time
 	Value      float64 // tokens: counter value or histogram sum
@@ -114,6 +120,9 @@ type Stats struct {
 	InvalidPoints   int // token metric points dropped: bad value, type or temporality
 	LogPayloads     int // log payloads discarded without being parsed
 	UnknownPayloads int // JSON objects that are not OTLP export requests
+	// RejectedRequests counts otlp-http requests that were refused although they may have
+	// held usage: the capture was full, or the body was over the size limit.
+	RejectedRequests int
 }
 
 // Batch is everything extracted from one or more OTLP payloads.

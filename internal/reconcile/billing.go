@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"regexp"
 	"slices"
@@ -27,6 +28,9 @@ const (
 // KindTokens marks a token cost of a named model. Only these lines are joined with telemetry.
 const KindTokens = "tokens"
 
+// anthropicProvider is the gen_ai.provider.name of everything in an Anthropic cost report.
+const anthropicProvider = "anthropic"
+
 // Line is one billed amount.
 type Line struct {
 	Day      string   // YYYY-MM-DD, UTC
@@ -41,6 +45,9 @@ type Export struct {
 	Format string
 	Lines  []Line
 	Days   []string // every day the export covers, including days with no cost; sorted, unique
+	// Providers the export covers, normalised and sorted. Telemetry of these providers on Days
+	// is reconciled even when the export has no line for it.
+	Providers []string
 	// Incomplete is set when the last page of a paginated export says more pages exist.
 	Incomplete bool
 }
@@ -94,7 +101,7 @@ type costResult struct {
 }
 
 func parseCostReport(data []byte) (*Export, error) {
-	exp := &Export{Format: FormatAnthropic}
+	exp := &Export{Format: FormatAnthropic, Providers: []string{anthropicProvider}}
 	seen := map[string]bool{}
 	grouped := false
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -181,7 +188,7 @@ func costLine(day string, r costResult) (Line, error) {
 		return Line{}, err
 	}
 	// The API reports amounts in cents: "123.45" USD is $1.2345.
-	l := Line{Day: day, Provider: "anthropic", Cost: cents.Quo(cents, hundred)}
+	l := Line{Day: day, Provider: anthropicProvider, Cost: cents.Quo(cents, hundred)}
 	costType, model := deref(r.CostType), normalize(deref(r.Model))
 	switch {
 	case costType == "":
@@ -199,7 +206,14 @@ func costLine(day string, r costResult) (Line, error) {
 // requiredColumns of spendd's normalised billing CSV; token_type is also allowed and ignored.
 var requiredColumns = []string{"date", "provider", "model", "cost_usd"}
 
+// parseCSV reads spendd's normalised billing CSV: a header naming date, provider, model and
+// cost_usd (any order and case; token_type is allowed and ignored), then one row per amount.
+// Unlike the cost report, which lists every day, a CSV covers only the days and providers it
+// has rows for. A row with an empty model and cost_usd 0 is the way to mark a day without
+// cost as covered: it puts the day and provider in scope and adds no line.
 func parseCSV(data []byte) (*Export, error) {
+	// Excel writes a UTF-8 byte order mark, which would become part of the first column name.
+	data = bytes.TrimPrefix(data, []byte("\uFEFF"))
 	r := csv.NewReader(bytes.NewReader(data))
 	header, err := r.Read()
 	if errors.Is(err, io.EOF) {
@@ -213,7 +227,7 @@ func parseCSV(data []byte) (*Export, error) {
 		return nil, fmt.Errorf("header: %w", err)
 	}
 	exp := &Export{Format: FormatCSV}
-	days := map[string]bool{}
+	days, providers := map[string]bool{}, map[string]bool{}
 	for {
 		rec, err := r.Read()
 		if errors.Is(err, io.EOF) {
@@ -227,13 +241,15 @@ func parseCSV(data []byte) (*Export, error) {
 			line, _ := r.FieldPos(0)
 			return nil, fmt.Errorf("line %d: %w", line, err)
 		}
-		exp.Lines = append(exp.Lines, l)
-		if !days[l.Day] {
-			days[l.Day] = true
-			exp.Days = append(exp.Days, l.Day)
+		days[l.Day], providers[l.Provider] = true, true
+		if l.Model != "" || l.Cost.Sign() != 0 {
+			exp.Lines = append(exp.Lines, l)
 		}
 	}
-	sort.Strings(exp.Days)
+	if len(days) == 0 {
+		return nil, errors.New("the export covers no days: add a row per day; a row with an empty model and cost_usd 0 covers a day without cost")
+	}
+	exp.Days, exp.Providers = slices.Sorted(maps.Keys(days)), slices.Sorted(maps.Keys(providers))
 	return exp, nil
 }
 

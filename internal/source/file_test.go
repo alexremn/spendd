@@ -101,6 +101,8 @@ func TestReadFileMixedSignals(t *testing.T) {
 func TestReadFileErrors(t *testing.T) {
 	jsonl := usageRequest("1000000000000002") + "\n" + usageRequest("1000000000000003") + "\n"
 	zipped := gzipped(t, []byte(jsonl))
+	badChecksum := bytes.Clone(zipped)
+	badChecksum[len(badChecksum)-8] ^= 0xff // CRC-32 in the gzip trailer
 	tests := []struct {
 		name    string
 		data    []byte // nil: the file does not exist
@@ -116,6 +118,7 @@ func TestReadFileErrors(t *testing.T) {
 		{"wrongly typed metrics field", []byte(`{"resourceMetrics":[{"scopeMetrics":"` + canary + `"}]}`), "request 1: malformed OTLP JSON metrics request"},
 		{"truncated gzip", zipped[:len(zipped)-8], "invalid JSON"},
 		{"corrupt gzip header", []byte{0x1f, 0x8b, 'C', 'A'}, "gzip"},
+		{"gzip checksum mismatch", badChecksum, "request 3: read: gzip: invalid checksum"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -129,6 +132,29 @@ func TestReadFileErrors(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), canary) {
 				t.Errorf("payload leaked into the error: %v", err)
+			}
+		})
+	}
+}
+
+// TestReadFileInvalidJSONNamesOnlyPosition: encoding/json quotes the offending character,
+// which here is a rune of the canary. The error must be exactly the fixed message.
+func TestReadFileInvalidJSONNamesOnlyPosition(t *testing.T) {
+	doc := usageRequest("1000000000000002")
+	tests := []struct {
+		name, data, want string
+	}{
+		{"file starts with content", canary + "\n" + doc, "request 1: invalid JSON at byte 0"},
+		{"trailing junk after a valid document", doc + "\n" + canary, fmt.Sprintf("request 2: invalid JSON at byte %d", len(doc))},
+		{"junk inside a literal", doc + "\ntru" + canary, fmt.Sprintf("request 2: invalid JSON at byte %d", len(doc))},
+		{"truncated document", `{"resourceSpans":[{"k":"` + canary, "request 1: invalid JSON at byte 0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeTemp(t, []byte(tt.data))
+			err := ReadFile(path, nil, &Batch{})
+			if want := path + ": " + tt.want; err == nil || err.Error() != want {
+				t.Errorf("err = %v, want exactly %q", err, want)
 			}
 		})
 	}

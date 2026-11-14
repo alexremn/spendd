@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // OTLP JSON building blocks.
@@ -99,9 +100,103 @@ func TestExtractCurrentNames(t *testing.T) {
 	if len(b.Spans) != 1 {
 		t.Fatalf("got %d spans, want 1", len(b.Spans))
 	}
+	got := b.Spans[0]
+	if got.Emitter == ([16]byte{}) {
+		t.Error("Emitter is not set")
+	}
+	got.Emitter = [16]byte{}
 	// == also compares the location: End must be UTC, not the local zone AsTime returns.
-	if got := b.Spans[0]; got != want {
+	if got != want {
 		t.Errorf("span =\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// oneUsage is the smallest attribute set that makes a usage span.
+var oneUsage = kv("gen_ai.usage.input_tokens", iv(1))
+
+func TestExtractEmitter(t *testing.T) {
+	scoped := func(resource []string, scope string) [16]byte {
+		t.Helper()
+		req := `{"resourceSpans":[{"resource":{"attributes":[` + strings.Join(resource, ",") +
+			`]},"scopeSpans":[{"scope":` + scope + `,"spans":[` + spanJSON(usageFields, oneUsage) + `]}]}]}`
+		b := extract(t, req)
+		if len(b.Spans) != 1 {
+			t.Fatalf("got %d spans, want 1", len(b.Spans))
+		}
+		return b.Spans[0].Emitter
+	}
+	podA := []string{kv("service.name", sv("svc")), kv("k8s.pod.name", sv("svc-a"))}
+	podAReordered := []string{podA[1], podA[0]}
+	podB := []string{kv("service.name", sv("svc")), kv("k8s.pod.name", sv("svc-b"))}
+	const sdk, framework = `{"name":"sdk","version":"1"}`, `{"name":"framework","version":"1"}`
+
+	base := scoped(podA, sdk)
+	if scoped(podAReordered, sdk) != base {
+		t.Error("the same resource and scope must be one emitter whatever the attribute order")
+	}
+	for name, other := range map[string][16]byte{
+		"another pod":           scoped(podB, sdk),
+		"another scope":         scoped(podA, framework),
+		"another scope version": scoped(podA, `{"name":"sdk","version":"2"}`),
+	} {
+		if other == base {
+			t.Errorf("%s must be a different emitter", name)
+		}
+	}
+}
+
+func TestExtractClipsLongValues(t *testing.T) {
+	long := strings.Repeat("é", 400) // 800 bytes of two-byte runes
+	s := usageSpan(t, oneUsage,
+		kv("gen_ai.request.model", sv(long)),
+		kv("gen_ai.response.id", sv(strings.Repeat("x", maxValueBytes))),
+		kv("gen_ai.provider.name", sv("short")))
+
+	if len(s.RequestModel) > maxValueBytes || !strings.HasSuffix(s.RequestModel, "(truncated)") || !utf8.ValidString(s.RequestModel) {
+		t.Errorf("long value not clipped to valid UTF-8 within %d bytes: %d bytes, %q...", maxValueBytes, len(s.RequestModel), s.RequestModel[:8])
+	}
+	if s.ResponseID != strings.Repeat("x", maxValueBytes) {
+		t.Errorf("a value of exactly %d bytes must be kept whole", maxValueBytes)
+	}
+	if s.Provider != "short" {
+		t.Errorf("short value changed: %q", s.Provider)
+	}
+
+	b := extract(t, tracesRequest([]string{kv("service.name", sv(strings.Repeat("s", 5000)))}, spanJSON(usageFields, oneUsage)))
+	if got := b.Spans[0].Resource.ServiceName; len(got) > maxValueBytes {
+		t.Errorf("resource attribute not clipped: %d bytes", len(got))
+	}
+}
+
+func TestExtractBoundsTokenCounts(t *testing.T) {
+	tests := []struct {
+		name      string
+		value     string
+		wantValid bool
+	}{
+		{"the largest accepted count", fmt.Sprintf(`{"intValue":"%d"}`, int64(MaxSpanTokens)), true},
+		{"one more than that", fmt.Sprintf(`{"intValue":"%d"}`, int64(MaxSpanTokens)+1), false},
+		{"the largest int64", `{"intValue":"9223372036854775807"}`, false},
+		{"the largest accepted count as a double", `{"doubleValue":1e12}`, true},
+		{"a double above it", `{"doubleValue":1.000001e12}`, false},
+		{"a huge double", `{"doubleValue":1e308}`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := extract(t, tracesRequest(nil, spanJSON(usageFields, kv("gen_ai.usage.cache_read.input_tokens", tt.value))))
+			if valid := len(b.Spans) == 1 && b.Stats.InvalidSpans == 0; valid != tt.wantValid {
+				t.Errorf("spans = %d, invalid = %d, want valid = %t", len(b.Spans), b.Stats.InvalidSpans, tt.wantValid)
+			}
+		})
+	}
+}
+
+func TestExtractRejectsUsageWithoutSpanID(t *testing.T) {
+	const noID = `"endTimeUnixNano":"` + endNanos + `"`
+	b := extract(t, tracesRequest(nil, spanJSON(noID, oneUsage), spanJSON(`"spanId":"","endTimeUnixNano":"`+endNanos+`"`, oneUsage)))
+	if len(b.Spans) != 0 || b.Stats.InvalidSpans != 2 || len(b.Links) != 0 {
+		t.Errorf("spans = %d, invalid = %d, links = %d; want 0, 2, 0: a re-delivered copy could not be recognised",
+			len(b.Spans), b.Stats.InvalidSpans, len(b.Links))
 	}
 }
 

@@ -17,13 +17,16 @@ import (
 // Unassigned is the team of a resource that no rule matches.
 const Unassigned = "(unassigned)"
 
-// Keys lists the resource attributes a matcher may use.
-var Keys = []string{
-	"service.name",
-	"service.namespace",
-	"k8s.namespace.name",
-	"deployment.environment.name",
-}
+// The resource attributes a matcher may use.
+const (
+	KeyServiceName      = "service.name"
+	KeyServiceNamespace = "service.namespace"
+	KeyK8sNamespace     = "k8s.namespace.name"
+	KeyEnvironment      = "deployment.environment.name"
+)
+
+// Keys lists them in display order.
+var Keys = []string{KeyServiceName, KeyServiceNamespace, KeyK8sNamespace, KeyEnvironment}
 
 type file struct {
 	Version int `yaml:"version"`

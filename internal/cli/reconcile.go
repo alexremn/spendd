@@ -17,7 +17,8 @@ func runReconcile(args []string, stdin io.Reader, stdout, stderr io.Writer) erro
 	fs := newFlagSet("reconcile", stderr, "reconcile --billing FILE [flags] [FILE...]")
 	var tf telemetryFlags
 	tf.register(fs)
-	billing := fs.String("billing", "", "provider billing export (required)")
+	billing := fs.String("billing", "", "provider billing export (required): an Anthropic cost report, or CSV date,provider,model,cost_usd[,token_type];\n"+
+		"a CSV covers only the days it has rows for: a row with an empty model and cost_usd 0 covers a day without cost")
 	billingFormat := fs.String("billing-format", reconcile.FormatAuto, "billing export format: auto, anthropic-cost-report or csv")
 	format := fs.String("format", "table", "output format: table or json")
 	if err := parse(fs, args); err != nil {

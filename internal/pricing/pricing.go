@@ -46,8 +46,15 @@ func (e *Entry) Rate(t TokenType) (*big.Rat, bool) {
 	if !ok && t == Reasoning {
 		r, ok = e.rates[Output]
 	}
-	return r, ok
+	if !ok {
+		return nil, false
+	}
+	return new(big.Rat).Set(r), true // a copy: the table stays immutable
 }
+
+// IsFor reports whether the entry was written for exactly this model name, as opposed to
+// being found through BaseModel.
+func (e *Entry) IsFor(model string) bool { return e.Model == normalize(model) }
 
 // Ref identifies the entry in outputs, e.g. "openai/gpt-4o@2026-01-01".
 func (e *Entry) Ref() string {
@@ -196,13 +203,19 @@ func (t *Table) sort() {
 
 var snapshotSuffix = regexp.MustCompile(`-(\d{8}|\d{4}-\d{2}-\d{2})$`)
 
+// BaseModel returns the model name in lower case without a trailing snapshot date
+// ("-20250929", "-2025-08-07"): the name providers use for the undated model.
+func BaseModel(model string) string {
+	return snapshotSuffix.ReplaceAllString(normalize(model), "")
+}
+
 // Lookup finds the price of a model on a day (UTC). An exact model match is preferred;
-// otherwise a trailing snapshot date ("-20250929", "-2025-08-07") is removed and the
-// undated model is used. Among matches the latest entry effective on or before day wins.
+// otherwise the entry of its BaseModel is used, and Entry.IsFor tells the two apart.
+// Among matches the latest entry effective on or before day wins.
 func (t *Table) Lookup(provider, model string, day time.Time) (*Entry, bool) {
 	provider, model = normalize(provider), normalize(model)
 	candidates := []string{model}
-	if base := snapshotSuffix.ReplaceAllString(model, ""); base != model {
+	if base := BaseModel(model); base != model {
 		candidates = append(candidates, base)
 	}
 	for _, m := range candidates {
@@ -225,11 +238,36 @@ func Cost(tokens int64, ratePerMillion *big.Rat) *big.Rat {
 }
 
 // Decimal renders r exactly as a decimal string without trailing zeros ("12.5", "0").
-// Every amount spendd produces has a terminating expansion well within 18 places.
+// Every amount spendd produces is a decimal fraction, so its expansion terminates; a
+// fraction that does not terminate is rounded to 18 places.
 func Decimal(r *big.Rat) string {
-	s := r.FloatString(18)
-	s = strings.TrimRight(s, "0")
-	return strings.TrimSuffix(s, ".")
+	places, exact := decimalPlaces(r.Denom())
+	if !exact {
+		places = 18
+	}
+	s := r.FloatString(places)
+	if places > 0 {
+		s = strings.TrimSuffix(strings.TrimRight(s, "0"), ".")
+	}
+	return s
+}
+
+// decimalPlaces returns how many places den needs as a decimal fraction: a reduced
+// fraction terminates exactly when its denominator is 2^a·5^b, after max(a, b) places.
+func decimalPlaces(den *big.Int) (places int, exact bool) {
+	rest := new(big.Int).Set(den)
+	for _, prime := range []int64{2, 5} {
+		p, n, mod := big.NewInt(prime), 0, new(big.Int)
+		for {
+			q, m := new(big.Int).QuoRem(rest, p, mod)
+			if m.Sign() != 0 {
+				break
+			}
+			rest, n = q, n+1
+		}
+		places = max(places, n)
+	}
+	return places, rest.Cmp(big.NewInt(1)) == 0
 }
 
 func key(provider, model string) string { return provider + "/" + model }

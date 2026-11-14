@@ -1,13 +1,15 @@
 # agent_parents.jsonl: one agent run that reports usage at every level.
-#   invoke_agent                      cumulative usage of the run
-#   ├─ invoke_workflow                cumulative usage of its children
+#   invoke_agent                      usage of the whole run (the sum of what is beneath it)
+#   ├─ invoke_workflow                usage of its children
 #   │  └─ chat                        framework instrumentation, no response ID
 #   │     └─ POST                     HTTP client span, not GenAI
 #   │        └─ chat                  provider SDK instrumentation: the actual API call
-#   ├─ execute_tool                   carries usage it should not
+#   ├─ execute_tool                   a tool that used a model itself and reports it; nothing beneath it
 #   └─ fetch_response                 re-reads the stored response (spec: SHOULD NOT report usage)
-# Expected: only the SDK chat span is counted (13,500 tokens, $0.0157). aggregate_spans 4
-# (agent, workflow, tool, fetch_response), wrapper_spans 1 (framework chat).
+# Expected: within a service the innermost usage span is the call. The SDK chat span is counted
+# (13,500 tokens, $0.0157) and so is the tool span, the only record of its 600 tokens — it names
+# no model, so they are unpriced, loudly. aggregate_spans 3 (agent, workflow, fetch_response),
+# wrapper_spans 1 (framework chat), spans_counted 2.
 include "otlp" {search: "./"};
 
 def trace: "4a000000000000000000000000000001";
@@ -17,7 +19,7 @@ def op($name): [s("gen_ai.operation.name"; $name), s("gen_ai.provider.name"; "op
 
 traces([s("service.name"; "support-agent"), s("k8s.namespace.name"; "support"), s("deployment.environment.name"; "prod")]; [
   span(trace; id(1); ""; "invoke_agent triage"; day0 + 50410;
-    op("invoke_agent") + [s("gen_ai.agent.name"; "triage")] + usage(30000; 4000)) + {kind: 1},
+    op("invoke_agent") + [s("gen_ai.agent.name"; "triage")] + usage(12500; 1600)) + {kind: 1},
   span(trace; id(2); id(1); "invoke_workflow resolve"; day0 + 50409; op("invoke_workflow") + tokens) + {kind: 1},
   span(trace; id(3); id(2); "chat gpt-6.1-terra"; day0 + 50408;
     op("chat") + [s("gen_ai.request.model"; "gpt-6.1-terra")] + tokens) + {kind: 1},

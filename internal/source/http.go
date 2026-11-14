@@ -9,13 +9,23 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
 
+// Body limits. They cannot be much lower: instrumentations that capture content put whole
+// prompts and completions into span attributes, and exporters send hundreds of spans per
+// request. They still allow a lot: degenerate input (empty or deeply nested messages) can
+// cost roughly 100x its decoded size in memory, about 1.6 GiB per request, with
+// maxInFlight requests decoding at once.
 const (
-	maxWireBytes    = 16 << 20  // request body as sent, possibly compressed
-	maxDecodedBytes = 64 << 20  // request body after decompression
+	maxWireBytes    = 4 << 20  // request body as sent, possibly compressed
+	maxDecodedBytes = 16 << 20 // request body after decompression
+)
+
+const (
+	maxInFlight     = 2         // requests reading or decoding a body at once
 	maxRecords      = 5_000_000 // links + spans + points held in memory
 	shutdownTimeout = 5 * time.Second
 
@@ -37,9 +47,10 @@ func Receive(ctx context.Context, addr string, b *Batch, log io.Writer) error {
 // serve is a bounded capture on ln: it returns once ctx is done, with everything
 // received merged into b.
 func serve(ctx context.Context, ln net.Listener, b *Batch, log io.Writer) error {
-	rc := &receiver{log: log}
+	rc := newReceiver(log)
+	loopback := isLoopback(ln.Addr())
 	srv := &http.Server{
-		Handler:           rc.routes(),
+		Handler:           rc.routes(loopback),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -47,8 +58,10 @@ func serve(ctx context.Context, ln net.Listener, b *Batch, log io.Writer) error 
 		MaxHeaderBytes:    64 << 10,
 	}
 	fmt.Fprintf(log, "otlp-http: receiving on http://%s (POST %s, %s, %s)\n", ln.Addr(), pathTraces, pathMetrics, pathLogs)
-	if !isLoopback(ln.Addr()) {
-		fmt.Fprintf(log, "otlp-http: WARNING: %s is not a loopback address; the receiver is unauthenticated and plaintext, bind it only to loopback or a trusted network\n", ln.Addr())
+	if !loopback {
+		fmt.Fprintf(log, "otlp-http: WARNING: %s is not a loopback address. The receiver is unauthenticated and plaintext: "+
+			"any peer that can reach it can add fake usage to the result or exhaust this process's memory. "+
+			"Bind it only to loopback or a trusted network.\n", ln.Addr())
 	}
 
 	errc := make(chan error, 1)
@@ -62,9 +75,7 @@ func serve(ctx context.Context, ln net.Listener, b *Batch, log io.Writer) error 
 		shutdown(srv)
 	}
 
-	s := rc.closeInto(b)
-	fmt.Fprintf(log, "otlp-http: stopped; accepted %d requests (%d spans, %d token metric points), discarded %d log payloads\n",
-		s.Payloads+s.LogPayloads, s.SpansSeen, s.PointsSeen, s.LogPayloads)
+	logSummary(log, rc.closeInto(b))
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
@@ -80,31 +91,71 @@ func shutdown(srv *http.Server) {
 	}
 }
 
+func logSummary(log io.Writer, s Stats) {
+	line := fmt.Sprintf("otlp-http: stopped; accepted %d requests (%d spans, %d token metric points), discarded %d log payloads",
+		s.Payloads+s.LogPayloads, s.SpansSeen, s.PointsSeen, s.LogPayloads)
+	if s.RejectedRequests > 0 {
+		line += fmt.Sprintf("; REJECTED %d requests (capture full or body too large): the result is incomplete", s.RejectedRequests)
+	}
+	fmt.Fprintln(log, line)
+}
+
 // isLoopback reports whether addr only accepts connections from this host.
 func isLoopback(addr net.Addr) bool {
 	tcp, ok := addr.(*net.TCPAddr)
 	return ok && tcp.IP.IsLoopback()
 }
 
+// loopbackHost reports whether a Host header (port optional) names this machine.
+func loopbackHost(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // receiver collects what concurrent handlers decode. Batch is not safe for concurrent
 // use, so every request decodes into its own Batch and merges it here under mu.
 type receiver struct {
-	log    io.Writer
+	log   io.Writer
+	slots chan struct{} // semaphore of maxInFlight: decoding is what costs memory
+
 	mu     sync.Mutex
 	batch  Batch
 	closed bool // the batch was handed to serve's caller; later data is dropped
 	full   bool // maxRecords reached and logged
 }
 
+func newReceiver(log io.Writer) *receiver {
+	return &receiver{log: log, slots: make(chan struct{}, maxInFlight)}
+}
+
 type decodeFunc func(*Batch, []byte) error
 
-func (rc *receiver) routes() http.Handler {
+// routes serves the OTLP endpoints. checkHost (for loopback listeners) refuses requests
+// for any other host name: through DNS rebinding a web page can make the browser post to
+// a loopback port under the attacker's name.
+func (rc *receiver) routes(checkHost bool) http.Handler {
 	// Method patterns make ServeMux answer 404 and 405 (with Allow) itself.
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+pathTraces, rc.export((*Batch).AddTracesProto, (*Batch).AddTracesJSON))
 	mux.HandleFunc("POST "+pathMetrics, rc.export((*Batch).AddMetricsProto, (*Batch).AddMetricsJSON))
 	mux.HandleFunc("POST "+pathLogs, rc.discardLogs)
-	return mux
+	if !checkHost {
+		return mux
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !loopbackHost(r.Host) {
+			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 func (rc *receiver) export(proto, json decodeFunc) http.HandlerFunc {
@@ -114,8 +165,19 @@ func (rc *receiver) export(proto, json decodeFunc) http.HandlerFunc {
 			fail(w, http.StatusUnsupportedMediaType)
 			return
 		}
+		// Wait for a slot rather than refuse: an exporter answered 503 may drop the batch,
+		// and a short capture would never see it again.
+		select {
+		case rc.slots <- struct{}{}:
+			defer func() { <-rc.slots }()
+		case <-r.Context().Done():
+			return
+		}
 		body, status := readBody(w, r)
 		if status != http.StatusOK {
+			if status == http.StatusRequestEntityTooLarge {
+				rc.reject()
+			}
 			fail(w, status)
 			return
 		}
@@ -134,7 +196,8 @@ func (rc *receiver) export(proto, json decodeFunc) http.HandlerFunc {
 }
 
 // discardLogs counts a log export request without decompressing or decoding it: log
-// records carry prompt and completion content.
+// records carry prompt and completion content. Draining needs no slot, and a refused log
+// request is not counted as rejected: logs never hold usage spendd counts.
 func (rc *receiver) discardLogs(w http.ResponseWriter, r *http.Request) {
 	mediaType, ok := encodingOf(r)
 	if !ok {
@@ -210,14 +273,17 @@ func (rc *receiver) accept(w http.ResponseWriter, mediaType string, local *Batch
 	}
 }
 
-// add merges local into the capture. It reports false when the capture is full or closed.
+// add merges local into the capture. It reports false when the capture is closed, or full
+// and local holds records; log payloads and empty requests cost no memory and are taken.
 func (rc *receiver) add(local *Batch) bool {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
 	if rc.closed {
 		return false
 	}
-	if len(rc.batch.Links)+len(rc.batch.Spans)+len(rc.batch.Points) >= maxRecords {
+	held := len(rc.batch.Links) + len(rc.batch.Spans) + len(rc.batch.Points)
+	if held >= maxRecords && len(local.Links)+len(local.Spans)+len(local.Points) > 0 {
+		rc.batch.Stats.RejectedRequests++
 		if !rc.full {
 			rc.full = true
 			fmt.Fprintf(rc.log, "otlp-http: capture full (%d records); rejecting further requests with 503\n", maxRecords)
@@ -226,6 +292,16 @@ func (rc *receiver) add(local *Batch) bool {
 	}
 	rc.batch.merge(local)
 	return true
+}
+
+// reject counts a request refused although it may have held usage, so the analysis can
+// say its result is incomplete.
+func (rc *receiver) reject() {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	if !rc.closed {
+		rc.batch.Stats.RejectedRequests++
+	}
 }
 
 // closeInto ends the capture, merges it into b and returns its statistics. Handlers that
@@ -250,4 +326,5 @@ func (b *Batch) merge(o *Batch) {
 	b.Stats.InvalidPoints += o.Stats.InvalidPoints
 	b.Stats.LogPayloads += o.Stats.LogPayloads
 	b.Stats.UnknownPayloads += o.Stats.UnknownPayloads
+	b.Stats.RejectedRequests += o.Stats.RejectedRequests
 }

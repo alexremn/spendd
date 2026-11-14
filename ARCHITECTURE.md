@@ -44,6 +44,22 @@ One exception to "only allowlisted keys", stated precisely: for token *metric* d
 attribute keys and values of the point and its resource are hashed into an opaque series
 identity. Only the hash is kept; it is never printed. Metric attributes carry no message content.
 
+## Untrusted input
+
+Telemetry, config and billing files are untrusted, and so is every peer of the HTTP receiver.
+
+- **Receiver** (`--source otlp-http`): a bounded capture, loopback by default, unauthenticated
+  and plaintext by design — it says so when bound elsewhere. 4 MiB per request on the wire,
+  16 MiB decoded, two requests decoded at a time (the rest wait), 5 million records per capture.
+  On a loopback listener the `Host` header must be local (DNS rebinding). Refused requests are
+  counted and surface as an `INCOMPLETE` warning in the result.
+- **Values**: token counts are bounded per record and sums are overflow-checked; strings are
+  clipped to 256 bytes; YAML is decoded strictly (unknown fields are errors).
+- **Output**: control, bidi and other format characters are replaced before anything reaches a
+  terminal; CSV cells that a spreadsheet could read as a formula are quoted; error messages are
+  cleaned the same way and never contain input bytes.
+- `make fuzz` exercises the decoders; `make vuln` runs govulncheck.
+
 ## Semantic conventions
 
 Pinned: `open-telemetry/semantic-conventions-genai` @ `e6658f14c9d9ea0760825f029cb82e7673f48fab`
@@ -73,47 +89,76 @@ Token metrics, in order of preference:
 
 ## Counting tokens once
 
-All selection happens in `analyze`, over the whole input, and every exclusion is counted in the output.
+All selection happens in `analyze`, over the whole input, and every exclusion is counted in the
+output. The rules are heuristics over telemetry that was not designed for accounting; each one
+says what it assumes, and each known way to be wrong produces a warning rather than a silent number.
 
 **Spans**
 
-1. Drop exact re-deliveries: same `(trace_id, span_id)` → keep one. (Exporter retries.)
-2. A span is a *candidate* if it carries any token count > 0.
-3. Drop candidates whose `gen_ai.operation.name` is a known non-inference operation
-   (`invoke_agent`, `invoke_workflow`, `invoke_runner`, `create_agent`, `execute_tool`, `plan`,
-   `retrieval`, `fetch_response`, memory operations). These are cumulative parents or must not
-   report usage. Inference operations (`chat`, `generate_content`, `text_completion`,
-   `embeddings`, `realtime_inference`), unknown operations and missing operation names stay.
-4. Drop *wrappers*: a candidate that has another candidate among its descendants in the same
-   trace. Parent links are kept for **all** spans (not only GenAI ones) so a non-GenAI span in
-   between does not hide the relationship. This covers framework + SDK double instrumentation.
-5. Drop duplicate responses: two remaining spans with the same `(provider, gen_ai.response.id)`
-   → keep the earliest.
+A *usage span* is a span that reports any token count. A span's *service* is its resource
+(`service.name`, `service.namespace`, `k8s.namespace.name`, environment).
 
-Application retries are *not* deduplicated: each attempt that reports tokens was billed. Failed
-attempts without usage cost nothing.
+1. **Re-delivery.** Same `(trace_id, span_id)` again → kept once. Spans without a span ID are invalid.
+2. **`fetch_response`** is never counted: retrieving an earlier response is not a billing event.
+3. **Ancestry** follows the parent links of *all* spans, so an HTTP span between a framework span
+   and an SDK span does not hide the relationship. Malformed cycles are cut deterministically.
+4. **The caller wins across services.** A usage span with a usage span of *another* service among
+   its ancestors is not counted ("downstream"). When an application calls a gateway and both are
+   instrumented, the application's span is counted: it is the team that spent the money, and a
+   shared gateway must not absorb every caller's cost. If only the gateway is instrumented, its
+   spans are the outermost and are counted.
+5. **The innermost wins within a service.** A span with another counted-candidate span of the
+   *same* service beneath it is not counted: agent, workflow and framework spans repeat the usage
+   of the calls they wrap. An agent span with no usage-reporting span beneath it (a hosted agent)
+   *is* counted — it is the only record of that usage.
+6. **One response, one bill.** Among what is left, spans with the same
+   `(provider, gen_ai.response.id)` count once, the earliest wins.
+
+Application retries are *not* de-duplicated: each attempt that reports tokens was billed.
+
+Checks that warn instead of changing numbers:
+
+- an excluded outer span reports more tokens than the calls counted beneath it → an inner call is
+  missing its usage;
+- lost trace context cannot be detected: a framework span and an SDK span in *different* traces
+  for the same call are both counted unless they share a response ID.
 
 **Metrics**
 
 - A series is one metric + resource + scope + attribute set (two pods are two series).
-- Delta points: re-delivered points (same series, start, time) are dropped, the rest summed.
-- Cumulative points: converted to deltas per series; a new start time or a decreasing value is a
-  reset. The first observed value is counted in full on its day; if the series started on an
-  earlier day (or reports no start) that value may include older usage, and a warning says so.
-- Old and new metric generations are never added together: per service and class (inference,
-  embeddings), deprecated `gen_ai.client.token.usage` points are ignored when current-generation
-  points exist. A service that mixes generations across classes keeps both.
-- Metrics cannot be de-duplicated the way spans can: if two instrumentation layers both emit
-  token metrics for the same call, both are counted. Prefer spans where they are complete.
+- Delta points: re-delivered points (same series, start, time, value) are dropped, the rest summed.
+- Cumulative points: a series is one counter *per start time*, differenced against its own
+  previous value. A restart, or two processes that cannot be told apart by their attributes, are
+  then separate counters. A value that goes down without a new start time is counted as a
+  restart, with a warning: if processes share a series, totals are inflated.
+- The first observed value of a counter is counted in full on its day; if the counter started on
+  an earlier day (or reports no start) that value may include older usage, and a warning says so.
+- A point is booked on the UTC day just before its timestamp (midnight belongs to the day that ended).
+- Old and new metric generations are never added together: per service, provider and class
+  (inference, embeddings), deprecated `gen_ai.client.token.usage` points are ignored when
+  current-generation points exist.
+- Metrics cannot be de-duplicated the way spans can: if two instrumentation scopes both emit
+  token metrics for the same call, both are counted. A warning names the scopes when one service
+  reports the same model from more than one.
 
-**Never both.** `--count-from auto` (default) picks one signal *per service*
-(`service.name`, `service.namespace`, `k8s.namespace.name`, environment): spans if the service has
-countable spans, otherwise metrics. `spans` / `metrics` force one signal for everything. The signal
-used is recorded on every row.
+**Never both.** `--count-from auto` (default) picks one signal *per service*: spans if the service
+reports usage on spans at all, otherwise metrics. `spans` / `metrics` force one signal for
+everything. The signal used is recorded on every row.
 
-**Sampling cross-check.** Spans are often sampled; metrics are not. In `auto` mode the metrics of
-a span-counted service are not counted, but they are compared: if span and metric token totals
-differ by more than 5%, a warning names both numbers and suggests `--count-from metrics`.
+"Same service" is matched leniently on purpose: equal `service.name`, and no *conflicting*
+namespace or environment — an attribute missing on one signal is not a conflict. Trace and metric
+pipelines often enrich resources differently, and treating `{checkout, prod}` and `{checkout}` as
+two services would count every call twice.
+
+**Cross-check.** Spans are often sampled; metrics are not. In `auto` mode the metrics of a
+span-counted service are not counted, but they are compared with that service's own spans:
+
+- input or output totals differ by more than 5% → a warning with both numbers;
+- the metrics name a provider/model that no span of the service reports → a warning with the
+  tokens that are therefore not counted.
+
+Both suggest `--count-from metrics`. The tool does not switch by itself: it cannot tell sampled
+spans from double-emitted metrics.
 
 **Billable token types.** Per the spec, input includes cached tokens and output includes reasoning,
 so they are split before pricing:
@@ -126,8 +171,15 @@ so they are split before pricing:
 | `output` | output − reasoning |
 | `reasoning` | reasoning |
 
-If a subtraction would go negative the instrumentation reported exclusive totals; the total is then
-used as-is and a warning is raised. Negative token counts are rejected; sums are overflow-checked.
+Not everyone follows the spec: Anthropic's API reports input without cache, Gemini's reports
+output without thoughts, and instrumentation passes both through. The convention is therefore
+inferred per *emitter* (resource + instrumentation scope) and provider: a record whose subset is
+larger than its total proves that this emitter reports the subset separately, and its totals are
+then never reduced by that subset — also for records where it would fit. Without such evidence
+the spec is assumed. A warning lists the services where it was not.
+
+Limits: one span may claim at most 10^12 tokens and one metric point 10^15; larger values are
+dropped as invalid. Sums are overflow-checked. Strings kept from telemetry are clipped to 256 bytes.
 
 ## Pricing
 
@@ -137,10 +189,13 @@ used as-is and a warning is raised. Negative token counts are rejected; sums are
 - Lookup key: `(provider, model, day)`. Model = `gen_ai.response.model`, else `gen_ai.request.model`.
   Exact match first, then the model with a trailing date snapshot removed (`-20250929`, `-2025-08-07`).
 - Among matching entries the latest `effective_from` ≤ day wins. No `effective_from` = always.
+- A model found only through its undated name is priced, with a warning naming the entry used:
+  older snapshots sometimes cost more.
 - A token type without a rate is **unpriced**, except `reasoning`, which falls back to `output`
   (providers bill reasoning as output).
 - Unknown model or missing rate → loud warning, row has `cost_usd: null` and `unpriced: true`. Never zero.
-- Money is `math/big.Rat`: `tokens × USD-per-1M ÷ 1e6`, exact, order-independent, rendered as a decimal string.
+- Money is `math/big.Rat`: `tokens × USD-per-1M ÷ 1e6`, exact, order-independent, rendered as an
+  exact decimal string at whatever precision it needs.
 
 Known simplifications (in `prices.yaml` header): cache writes are priced at the shortest TTL,
 long-context tiers and batch/priority tiers are not modelled. Reconciliation is what exposes them.
@@ -176,16 +231,24 @@ more pages concatenated) or a normalised CSV (`date,provider,model,cost_usd[,tok
 - Billing amounts are cents as decimal strings → USD exactly.
 - Only token costs with a model are joined; other cost types (web search, code execution, …) are
   reported as a separate "not token-attributable" line.
-- Telemetry is filtered to the billing provider and to the days present in the export.
+- Scope: the providers the export is for (always `anthropic` for the cost report; the providers
+  of the rows for CSV) and the days it covers. The cost report covers every daily bucket, also
+  empty ones; a CSV covers the days that have rows (a row with an empty model and cost 0 marks a
+  day as covered). Telemetry outside the scope is totalled as "out of scope", not reconciled.
 - Join key: `(day UTC, provider, model)`, compared case-insensitively and otherwise exactly: a
   dated snapshot in telemetry does not join an undated model in the bill, it shows up as a
   `not_billed` / `no_telemetry` pair.
-- `unattributed = billed − attributed`. Negative means telemetry claims more than was billed
-  (discounted tier, duplicate telemetry, or a stale price).
+- Per row `unattributed = billed − attributed`, signed. Negative means telemetry claims more than
+  was billed (discounted tier, duplicate telemetry, or a stale price).
+- Totals do not net: **unattributed** is the sum of the positive gaps, **over-attributed** the sum
+  of the negative ones, and coverage is the share of the bill telemetry explains (never above 100%).
 - Status per row: `matched` (within 1% of billed), `under_attributed`, `over_attributed`,
-  `no_telemetry`, `unpriced` (billed, telemetry seen, none of it priced), `not_billed`.
+  `no_telemetry`, `unpriced` (billed, telemetry seen, none of it priced), `not_billed`,
+  `credit` (net billed amount is negative). Credits are totalled separately and kept out of
+  billed, attributed and both gap totals, so a refund cannot lower coverage.
 - An export whose last page says `has_more: true` is reconciled as far as it goes, with a warning.
-- Analysis warnings are carried into the report.
+- Analysis warnings are carried into the report: a sampling mismatch or dropped spans are usually
+  the explanation for a gap.
 
 ## Outputs
 

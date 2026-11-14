@@ -95,7 +95,7 @@ func focusTags(row analyze.Row) string {
 		"service": row.Service, "team": row.Team,
 	} {
 		if v != "" {
-			tags[k] = clean(v)
+			tags[k] = Clean(v)
 		}
 	}
 	b, _ := json.Marshal(tags) // a map of strings always marshals
@@ -103,12 +103,15 @@ func focusTags(row analyze.Row) string {
 }
 
 // csvCell neutralises a CSV cell built from untrusted telemetry. Spreadsheets evaluate a
-// cell starting with =, +, -, @, tab or carriage return as a formula; a leading single quote
-// makes it text (OWASP CSV injection guidance). Control characters are replaced as in the
-// table.
+// cell starting with =, +, -, @, tab or carriage return as a formula, some after skipping
+// leading whitespace; a leading single quote makes it text (OWASP CSV injection guidance).
+// Control and format characters are replaced as in the table.
 func csvCell(s string) string {
-	if s != "" && strings.IndexByte("=+-@\t\r", s[0]) >= 0 {
-		s = "'" + s
+	cleaned := Clean(s)
+	// Past leading spaces and the U+FFFD that Clean put in place of tabs and other controls.
+	first := strings.TrimLeft(cleaned, " \uFFFD")
+	if (s != "" && strings.IndexByte("\t\r", s[0]) >= 0) || (first != "" && strings.IndexByte("=+-@", first[0]) >= 0) {
+		return "'" + cleaned
 	}
-	return clean(s)
+	return cleaned
 }

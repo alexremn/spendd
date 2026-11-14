@@ -324,8 +324,10 @@ func TestFixtureExpectations(t *testing.T) {
 			warning:  "UNPRICED mistral_ai/mistral-large-3", unpricedModels: []string{"mistral-large-3"},
 		},
 		{
-			name: "agent_parents", args: []string{fixturePath("agent_parents")}, tokens: 13_500, cost: "0.0157",
-			counting: map[string]int{"spans_seen": 7, "usage_spans": 6, "aggregate_spans": 4, "wrapper_spans": 1, "spans_counted": 1},
+			// The tool span is the only record of its 600 tokens; it names no model.
+			name: "agent_parents", args: []string{fixturePath("agent_parents")}, tokens: 14_100, cost: "0.0157", unpriced: 600,
+			counting: map[string]int{"spans_seen": 7, "usage_spans": 6, "aggregate_spans": 3, "wrapper_spans": 1, "spans_counted": 2},
+			warning:  "UNPRICED (unknown)/(unknown): 600 tokens", unpricedModels: []string{"(unknown)"},
 		},
 		{
 			name: "content_canary", args: []string{fixturePath("content_canary")}, tokens: 3_500, cost: "0.0037",

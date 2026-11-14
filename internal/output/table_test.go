@@ -186,6 +186,26 @@ func TestTableReplacesControlCharacters(t *testing.T) {
 	}
 }
 
+func TestClean(t *testing.T) {
+	tests := []struct{ name, in, want string }{
+		{"terminal title escape", "\x1b]0;x\x07", "�]0;x�"},
+		{"C1 control", "a\u0085b", "a�b"},
+		{"bidi embeddings and overrides", "\u202Aa\u202Bb\u202Cc\u202Dd\u202Ee", "�a�b�c�d�e"},
+		{"bidi isolates", "\u2066a\u2067b\u2068c\u2069", "�a�b�c�"},
+		{"directional marks", "a\u200Eb\u200Fc", "a�b�c"},
+		{"zero-width characters", "a\u200Bb\u200Cc\u200Dd\u2060e\uFEFF", "a�b�c�d�e�"},
+		{"line and paragraph separators", "a\u2028b\u2029c", "a�b�c"},
+		{"ordinary names are untouched", "claude-sonnet-5-5 café 名前 🙂 a=b", "claude-sonnet-5-5 café 名前 🙂 a=b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Clean(tt.in); got != tt.want {
+				t.Errorf("Clean(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestTableKeepsGroupsWithSeparatorCharactersApart(t *testing.T) {
 	// Joined with a NUL separator, both rows would become the group "a\x00b\x00c".
 	r := &analyze.Result{Rows: []analyze.Row{

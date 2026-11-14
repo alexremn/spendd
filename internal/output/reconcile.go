@@ -29,12 +29,12 @@ func ReconcileTable(w io.Writer, rep *reconcile.Report) error {
 			line = append(line, r.Provider)
 		}
 		line = append(line, r.Model, money(r.Billed), money(r.Attributed), money(r.Unattributed),
-			percent(r.Attributed, r.Billed), string(r.Status))
+			reconcilePercent(r.Coverage), string(r.Status))
 		grid = append(grid, line)
 	}
 	total := make([]string, len(header))
 	total[0] = "TOTAL"
-	copy(total[firstNumeric:], []string{money(rep.Billed), money(rep.Attributed), money(rep.Unattributed), percent(rep.Attributed, rep.Billed)})
+	copy(total[firstNumeric:], []string{money(rep.Billed), money(rep.Attributed), money(rep.Unattributed), reconcilePercent(rep.Coverage)})
 	grid = append(grid, total)
 	// writeGrid right-aligns every column from the first numeric one on; STATUS is text.
 	reconcilePadRight(grid, len(header)-1)
@@ -58,8 +58,16 @@ func reconcilePadRight(grid [][]string, i int) {
 	}
 }
 
+// reconcilePercent renders a ratio as a percentage; "n/a" when it is undefined.
+func reconcilePercent(ratio *big.Rat) string {
+	if ratio == nil {
+		return "n/a"
+	}
+	return percent(ratio, big.NewRat(1, 1))
+}
+
 func writeReconcileSummary(b *strings.Builder, rep *reconcile.Report) {
-	writeReconcileUnattributed(b, rep.Billed, rep.Unattributed)
+	writeReconcileTotals(b, rep)
 	fmt.Fprintf(b, "Billing:      %s · %s · %s\n", clean(rep.Format), clean(strings.Join(rep.Providers, ", ")), clean(reconcileDayRange(rep.Days)))
 	if len(rep.Other) > 0 {
 		fmt.Fprintf(b, "Not token-attributable: $%s\n", money(rep.OtherTotal))
@@ -82,18 +90,33 @@ func writeReconcileSummary(b *strings.Builder, rep *reconcile.Report) {
 	}
 }
 
-func writeReconcileUnattributed(b *strings.Builder, billed, unattributed *big.Rat) {
+// writeReconcileTotals explains the TOTAL row. Over-attribution is reported on its own line
+// because it is not netted against what telemetry leaves unexplained.
+func writeReconcileTotals(b *strings.Builder, rep *reconcile.Report) {
 	switch {
-	case unattributed.Sign() > 0:
-		fmt.Fprintf(b, "Unattributed: $%s of $%s billed token spend (%s) is not explained by telemetry\n",
-			money(unattributed), money(billed), percent(unattributed, billed))
-	case unattributed.Sign() < 0:
-		fmt.Fprintf(b, "Unattributed: none; telemetry claims $%s more than the $%s of billed token spend\n",
-			money(new(big.Rat).Neg(unattributed)), money(billed))
-	case billed.Sign() == 0:
+	case rep.Billed.Sign() == 0:
 		b.WriteString("Unattributed: none; the export has no billed token spend\n")
+	case rep.Unattributed.Sign() == 0:
+		fmt.Fprintf(b, "Unattributed: none; telemetry explains all $%s of billed token spend\n", money(rep.Billed))
 	default:
-		fmt.Fprintf(b, "Unattributed: none; telemetry explains all $%s of billed token spend\n", money(billed))
+		fmt.Fprintf(b, "Unattributed: $%s of $%s billed token spend (%s) is not explained by telemetry\n",
+			money(rep.Unattributed), money(rep.Billed), percent(rep.Unattributed, rep.Billed))
+	}
+	over, credits := 0, 0
+	for _, r := range rep.Rows {
+		switch {
+		case r.Status == reconcile.Credit:
+			credits++
+		case r.Unattributed.Sign() < 0:
+			over++
+		}
+	}
+	if rep.OverAttributed.Sign() > 0 {
+		fmt.Fprintf(b, "Over-attributed: $%s claimed by telemetry beyond what was billed (%d rows); not netted against the unattributed total\n",
+			money(rep.OverAttributed), over)
+	}
+	if rep.Credits.Sign() != 0 {
+		fmt.Fprintf(b, "Credits:      $%s credited (%d rows); not part of the totals above\n", money(new(big.Rat).Neg(rep.Credits)), credits)
 	}
 }
 
@@ -130,13 +153,15 @@ type reconcilePricing struct {
 }
 
 type reconcileTotals struct {
-	BilledUSD       string  `json:"billed_usd"`
-	AttributedUSD   string  `json:"attributed_usd"`
-	UnattributedUSD string  `json:"unattributed_usd"`
-	Coverage        *string `json:"coverage"`
-	OtherUSD        string  `json:"other_usd"`
-	OutOfScopeUSD   string  `json:"out_of_scope_usd"`
-	UnpricedTokens  int64   `json:"unpriced_tokens"`
+	BilledUSD         string  `json:"billed_usd"`
+	AttributedUSD     string  `json:"attributed_usd"`
+	UnattributedUSD   string  `json:"unattributed_usd"`
+	OverAttributedUSD string  `json:"over_attributed_usd"`
+	Coverage          *string `json:"coverage"`
+	CreditsUSD        string  `json:"credits_usd"`
+	OtherUSD          string  `json:"other_usd"`
+	OutOfScopeUSD     string  `json:"out_of_scope_usd"`
+	UnpricedTokens    int64   `json:"unpriced_tokens"`
 }
 
 type reconcileRow struct {
@@ -159,7 +184,7 @@ type reconcileOther struct {
 }
 
 // ReconcileJSON writes a reconciliation as versioned, deterministic JSON. Money is an exact
-// decimal string; coverage is a ratio rounded to four decimals, null when nothing was billed.
+// decimal string; coverage is a ratio rounded to four decimals, null when it is undefined.
 func ReconcileJSON(w io.Writer, rep *reconcile.Report) error {
 	doc := reconcileDoc{
 		SchemaVersion: SchemaVersion,
@@ -171,13 +196,15 @@ func ReconcileJSON(w io.Writer, rep *reconcile.Report) error {
 		},
 		Pricing: reconcilePricing{TableVersion: rep.PriceTableVersion, Currency: "USD"},
 		Totals: reconcileTotals{
-			BilledUSD:       pricing.Decimal(rep.Billed),
-			AttributedUSD:   pricing.Decimal(rep.Attributed),
-			UnattributedUSD: pricing.Decimal(rep.Unattributed),
-			Coverage:        reconcileCoverage(rep.Attributed, rep.Billed),
-			OtherUSD:        pricing.Decimal(rep.OtherTotal),
-			OutOfScopeUSD:   pricing.Decimal(rep.OutOfScope),
-			UnpricedTokens:  rep.UnpricedTokens,
+			BilledUSD:         pricing.Decimal(rep.Billed),
+			AttributedUSD:     pricing.Decimal(rep.Attributed),
+			UnattributedUSD:   pricing.Decimal(rep.Unattributed),
+			OverAttributedUSD: pricing.Decimal(rep.OverAttributed),
+			Coverage:          reconcileRatio(rep.Coverage),
+			CreditsUSD:        pricing.Decimal(rep.Credits),
+			OtherUSD:          pricing.Decimal(rep.OtherTotal),
+			OutOfScopeUSD:     pricing.Decimal(rep.OutOfScope),
+			UnpricedTokens:    rep.UnpricedTokens,
 		},
 		Rows:     make([]reconcileRow, 0, len(rep.Rows)),
 		Other:    make([]reconcileOther, 0, len(rep.Other)),
@@ -187,7 +214,7 @@ func ReconcileJSON(w io.Writer, rep *reconcile.Report) error {
 		doc.Rows = append(doc.Rows, reconcileRow{
 			Day: r.Day, Provider: r.Provider, Model: r.Model,
 			BilledUSD: pricing.Decimal(r.Billed), AttributedUSD: pricing.Decimal(r.Attributed),
-			UnattributedUSD: pricing.Decimal(r.Unattributed), Coverage: reconcileCoverage(r.Attributed, r.Billed),
+			UnattributedUSD: pricing.Decimal(r.Unattributed), Coverage: reconcileRatio(r.Coverage),
 			Status: string(r.Status), UnpricedTokens: r.UnpricedTokens,
 		})
 	}
@@ -196,13 +223,16 @@ func ReconcileJSON(w io.Writer, rep *reconcile.Report) error {
 	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	return enc.Encode(doc)
+	if err := enc.Encode(doc); err != nil {
+		return fmt.Errorf("write reconciliation JSON: %w", err)
+	}
+	return nil
 }
 
-func reconcileCoverage(attributed, billed *big.Rat) *string {
-	if billed.Sign() == 0 {
+func reconcileRatio(r *big.Rat) *string {
+	if r == nil {
 		return nil
 	}
-	s := new(big.Rat).Quo(attributed, billed).FloatString(4)
+	s := r.FloatString(4)
 	return &s
 }

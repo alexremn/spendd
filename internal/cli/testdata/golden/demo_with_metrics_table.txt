@@ -26,3 +26,4 @@ Prices:     table 2026-11-14, USD list prices
 
 Warnings:
   ! UNPRICED groq/llama-3.3-70b-versatile: 460000 tokens have no cost (no price entry); add the model with --prices
+  ! openai/gpt-4o-mini-2024-07-18 is priced as openai/gpt-4o-mini: the table has no entry for this dated snapshot, and older snapshots can cost more

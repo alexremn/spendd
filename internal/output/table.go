@@ -187,6 +187,7 @@ func writeSummary(b *strings.Builder, r *analyze.Result, t analyze.Totals) {
 	note(c.DuplicateSpans, "re-delivered spans dropped")
 	note(c.AggregateSpans, "agent/aggregate spans skipped")
 	note(c.WrapperSpans, "wrapper spans skipped")
+	note(c.DownstreamSpans, "downstream spans skipped (counted at the caller)")
 	note(c.DuplicateResponses, "duplicate responses dropped")
 	note(c.DuplicatePoints, "re-delivered points dropped")
 	note(c.SpansNotSelected, "spans not used (metrics selected)")
@@ -197,11 +198,11 @@ func writeSummary(b *strings.Builder, r *analyze.Result, t analyze.Totals) {
 	}
 	fmt.Fprintf(b, "Counted:    %s\n", strings.Join(parts, " · "))
 	fmt.Fprintf(b, "Semconv:    %s @ %s\n", source.SemconvSchemaURL, source.SemconvRef[:12])
-	fmt.Fprintf(b, "Prices:     table %s, USD list prices\n", r.PriceTableVersion)
+	fmt.Fprintf(b, "Prices:     table %s, USD list prices\n", clean(r.PriceTableVersion))
 	if len(r.Warnings) > 0 {
 		b.WriteString("\nWarnings:\n")
 		for _, w := range r.Warnings {
-			fmt.Fprintf(b, "  ! %s\n", clean(w))
+			fmt.Fprintf(b, "  ! %s\n", Clean(w))
 		}
 	}
 }
@@ -211,7 +212,7 @@ func writeGrid(b *strings.Builder, grid [][]string, firstNumeric int) {
 	widths := make([]int, len(grid[0]))
 	for _, line := range grid {
 		for i, cell := range line {
-			line[i] = clean(cell)
+			line[i] = Clean(cell)
 			if n := len([]rune(line[i])); n > widths[i] {
 				widths[i] = n
 			}
@@ -235,16 +236,22 @@ func writeGrid(b *strings.Builder, grid [][]string, firstNumeric int) {
 	}
 }
 
-// clean replaces control characters. Names come from telemetry, which is untrusted: without
-// this a crafted service or model name could inject terminal escape sequences.
-func clean(s string) string {
+// Clean replaces every character that can change how text is displayed with U+FFFD:
+// control characters (terminal escape sequences), format characters (bidi overrides and
+// isolates, directional marks, zero-width characters) and line and paragraph separators.
+// Names come from telemetry, which is untrusted: a crafted service or model name could
+// otherwise rewrite the terminal or make one name look like another.
+func Clean(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return unicode.ReplacementChar
 		}
 		return r
 	}, s)
 }
+
+// clean is Clean, under the name the rest of the package uses.
+func clean(s string) string { return Clean(s) }
 
 // money renders USD with four decimals and thousands separators.
 func money(r *big.Rat) string {

@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -298,14 +299,15 @@ func gzipBomb(t *testing.T, mib int) []byte {
 	return bytes.Repeat(gzipped(t, make([]byte, 1<<20)), mib)
 }
 
+// countingReader counts the bytes read through it; tests read the count from another goroutine.
 type countingReader struct {
 	r io.Reader
-	n int
+	n atomic.Int64
 }
 
 func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
-	c.n += n
+	c.n.Add(int64(n))
 	return n, err
 }
 
@@ -318,8 +320,8 @@ func TestReadBodyStopsInflatingAtLimit(t *testing.T) {
 	if _, status := readBody(httptest.NewRecorder(), req); status != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413", status)
 	}
-	if body.n > len(bomb)/2 {
-		t.Errorf("read %d of %d compressed bytes: inflation did not stop at the limit", body.n, len(bomb))
+	if n := body.n.Load(); n > int64(len(bomb)/2) {
+		t.Errorf("read %d of %d compressed bytes: inflation did not stop at the limit", n, len(bomb))
 	}
 }
 
@@ -330,14 +332,15 @@ func TestReceiveSizeLimits(t *testing.T) {
 	}
 	overWire := make([]byte, maxWireBytes+1)
 	tests := []struct {
-		name     string
-		path     string
-		encoding string
-		body     []byte
+		name         string
+		path         string
+		encoding     string
+		body         []byte
+		wantRejected int // logs never hold usage, so a refused log request is not counted
 	}{
-		{"over the wire limit", pathTraces, "", overWire},
-		{"logs over the wire limit", pathLogs, "", overWire},
-		{"inflates past the decompressed limit", pathTraces, "gzip", bomb},
+		{"over the wire limit", pathTraces, "", overWire, 1},
+		{"logs over the wire limit", pathLogs, "", overWire, 0},
+		{"inflates past the decompressed limit", pathTraces, "gzip", bomb, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -348,6 +351,12 @@ func TestReceiveSizeLimits(t *testing.T) {
 			}
 			if got.status != http.StatusRequestEntityTooLarge {
 				t.Errorf("status = %d, want 413", got.status)
+			}
+			if want := (Stats{RejectedRequests: tt.wantRejected}); c.batch.Stats != want {
+				t.Errorf("stats = %+v, want %+v", c.batch.Stats, want)
+			}
+			if gotLine := strings.Contains(c.log.String(), "REJECTED 1 requests"); gotLine != (tt.wantRejected > 0) {
+				t.Errorf("summary reports rejected requests = %v, want %v:\n%s", gotLine, tt.wantRejected > 0, c.log.String())
 			}
 		})
 	}
@@ -432,8 +441,148 @@ func TestReceiveWarnsOnNonLoopback(t *testing.T) {
 	if err := c.stop(t); err != nil {
 		t.Fatalf("serve: %v", err)
 	}
-	if !strings.Contains(c.log.String(), "WARNING: 0.0.0.0:4318 is not a loopback address") {
-		t.Errorf("no warning for a non-loopback bind:\n%s", c.log.String())
+	for _, want := range []string{
+		"WARNING: 0.0.0.0:4318 is not a loopback address",
+		"unauthenticated and plaintext",
+		"add fake usage to the result",
+		"exhaust this process's memory",
+	} {
+		if !strings.Contains(c.log.String(), want) {
+			t.Errorf("warning for a non-loopback bind lacks %q:\n%s", want, c.log.String())
+		}
+	}
+}
+
+func TestLoopbackHost(t *testing.T) {
+	tests := []struct {
+		host string
+		want bool
+	}{
+		{"localhost", true},
+		{"localhost:4318", true},
+		{"LocalHost:4318", true},
+		{"127.0.0.1:4318", true},
+		{"[::1]:4318", true},
+		{"[::1]", true},
+		{"127.0.0.2", true},
+		{"evil.example", false},
+		{"evil.example:4318", false},
+		{"localhost.evil.example:4318", false},
+		{"", false},
+		{"10.0.0.5:4318", false},
+	}
+	for _, tt := range tests {
+		if got := loopbackHost(tt.host); got != tt.want {
+			t.Errorf("loopbackHost(%q) = %v, want %v", tt.host, got, tt.want)
+		}
+	}
+}
+
+func TestReceiveRefusesForeignHostOnLoopback(t *testing.T) {
+	c := startCapture(t)
+	req, err := http.NewRequest(http.MethodPost, c.url+pathTraces, bytes.NewReader(tracesProto(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", ctProto)
+	req.Host = "evil.example:4318" // what a browser sends after DNS rebinding
+	got := do(t, req)
+	if err := c.stop(t); err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	if got.status != http.StatusForbidden || string(got.body) != "forbidden host\n" {
+		t.Errorf("response = %d %q, want 403 %q", got.status, got.body, "forbidden host\n")
+	}
+	if !reflect.DeepEqual(c.batch, Batch{}) {
+		t.Errorf("refused request reached the batch: %+v", c.batch)
+	}
+}
+
+func TestReceiverChecksHostOnlyWhenAsked(t *testing.T) {
+	// httptest requests carry Host example.com.
+	for _, checkHost := range []bool{true, false} {
+		w := httptest.NewRecorder()
+		newReceiver(io.Discard).routes(checkHost).ServeHTTP(w, protoRequest(t, bytes.NewReader(tracesProto(t))))
+		want := http.StatusOK
+		if checkHost {
+			want = http.StatusForbidden
+		}
+		if w.Code != want {
+			t.Errorf("checkHost %v: status %d, want %d", checkHost, w.Code, want)
+		}
+	}
+}
+
+func protoRequest(t *testing.T, body io.Reader) *http.Request {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, pathTraces, body)
+	req.Header.Set("Content-Type", ctProto)
+	return req
+}
+
+// fillSlots occupies every decode slot, as maxInFlight slow requests would.
+func fillSlots(rc *receiver) {
+	for range maxInFlight {
+		rc.slots <- struct{}{}
+	}
+}
+
+func TestReceiverWaitsForAFreeSlot(t *testing.T) {
+	rc := newReceiver(io.Discard)
+	fillSlots(rc)
+	body := &countingReader{r: bytes.NewReader(tracesProto(t))}
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rc.routes(false).ServeHTTP(w, protoRequest(t, body))
+	}()
+
+	select {
+	case <-done:
+		t.Fatalf("request finished with status %d while every slot was taken, want it to wait", w.Code)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if n := body.n.Load(); n != 0 {
+		t.Fatalf("read %d body bytes before getting a slot, want 0", n)
+	}
+	<-rc.slots // one slow request finishes
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("request still waiting after a slot was freed")
+	}
+	if w.Code != http.StatusOK || rc.batch.Stats.Payloads != 1 || len(rc.batch.Spans) != 1 {
+		t.Errorf("status %d, payloads %d, spans %d; want 200, 1, 1", w.Code, rc.batch.Stats.Payloads, len(rc.batch.Spans))
+	}
+	if len(rc.slots) != maxInFlight-1 {
+		t.Errorf("%d slots taken after the request, want %d: the request must release its slot", len(rc.slots), maxInFlight-1)
+	}
+}
+
+func TestReceiverStopsWaitingWhenRequestIsCancelled(t *testing.T) {
+	rc := newReceiver(io.Discard)
+	fillSlots(rc)
+	ctx, cancel := context.WithCancel(context.Background())
+	body := &countingReader{r: bytes.NewReader(tracesProto(t))}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rc.routes(false).ServeHTTP(httptest.NewRecorder(), protoRequest(t, body).WithContext(ctx))
+	}()
+
+	time.Sleep(50 * time.Millisecond) // let it start waiting
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler still waiting after its request was cancelled")
+	}
+	if n := body.n.Load(); n != 0 || !reflect.DeepEqual(rc.batch, Batch{}) {
+		t.Errorf("cancelled request was read (%d bytes) or decoded: %+v", n, rc.batch)
+	}
+	if len(rc.slots) != maxInFlight {
+		t.Errorf("%d slots taken, want %d: a request that never got a slot must not free one", len(rc.slots), maxInFlight)
 	}
 }
 
@@ -500,27 +649,35 @@ func TestServeListenerFailure(t *testing.T) {
 func TestReceiverFull(t *testing.T) {
 	// Link holds no pointers and the pages stay untouched, so this costs little real memory.
 	var log bytes.Buffer
-	rc := &receiver{log: &log, batch: Batch{Links: make([]Link, maxRecords)}}
-	h := rc.routes()
+	rc := newReceiver(&log)
+	rc.batch.Links = make([]Link, maxRecords)
+	h := rc.routes(false)
 	for range 2 {
-		req := httptest.NewRequest(http.MethodPost, pathTraces, bytes.NewReader(tracesProto(t)))
-		req.Header.Set("Content-Type", ctProto)
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, req)
+		h.ServeHTTP(w, protoRequest(t, bytes.NewReader(tracesProto(t))))
 		if w.Code != http.StatusServiceUnavailable {
 			t.Errorf("status = %d, want 503 once the capture is full", w.Code)
 		}
 	}
+	// Log payloads hold no records: still taken, and not counted as rejected.
+	logs := httptest.NewRequest(http.MethodPost, pathLogs, strings.NewReader("x"))
+	logs.Header.Set("Content-Type", ctProto)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, logs)
+	if w.Code != http.StatusOK {
+		t.Errorf("logs status = %d, want 200 when full", w.Code)
+	}
+
 	if n := strings.Count(log.String(), "capture full"); n != 1 {
 		t.Errorf("logged %q %d times, want once", "capture full", n)
 	}
-	if rc.batch.Stats.Payloads != 0 {
-		t.Errorf("Payloads = %d, want 0: rejected requests must not be merged", rc.batch.Stats.Payloads)
+	if want := (Stats{RejectedRequests: 2, LogPayloads: 1}); rc.batch.Stats != want {
+		t.Errorf("stats = %+v, want %+v: refused requests are counted, not merged", rc.batch.Stats, want)
 	}
 }
 
 func TestReceiverDropsDataAfterClose(t *testing.T) {
-	rc := &receiver{log: io.Discard}
+	rc := newReceiver(io.Discard)
 	var b Batch
 	rc.closeInto(&b)
 	if rc.add(&Batch{Spans: []Span{{}}, Stats: Stats{Payloads: 1}}) {

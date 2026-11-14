@@ -191,6 +191,26 @@ func TestFocusCSVNeutralisesUntrustedCells(t *testing.T) {
 	}
 }
 
+func TestCSVCellGuardsFormulaAfterLeadingWhitespace(t *testing.T) {
+	tests := []struct{ name, in, want string }{
+		{"spaces before =", "  =1+1", "'  =1+1"},
+		{"space and tab before @", " \t@x", "' �@x"},
+		{"format character before =", " \u202E=1", "' �=1"},
+		{"minus then space", "- 5", "'- 5"},
+		{"interior = stays", "a=b", "a=b"},
+		{"interior + stays", "1+1", "1+1"},
+		{"leading spaces without formula stay", "  plain", "  plain"},
+		{"empty", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := csvCell(tt.in); got != tt.want {
+				t.Errorf("csvCell(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestFocusCSVTagsOmitEmptyValues(t *testing.T) {
 	_, recs := focusRecords(t, &analyze.Result{Rows: []analyze.Row{{Day: "2026-11-10", Tokens: 1}}})
 	if got := recs[0]["Tags"]; got != "{}" {

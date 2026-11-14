@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"encoding/binary"
 	"hash/fnv"
-	"math"
 	"slices"
 	"time"
 
@@ -46,10 +45,14 @@ type rawPoint struct {
 	hasValue    bool
 }
 
+// MaxPointTokens is the largest value accepted on one metric point: far above any real
+// counter, and small enough that float64 still holds whole tokens exactly.
+const MaxPointTokens = 1e15
+
 // valid reports whether p can be placed in time and holds a usable token total.
-// NaN fails the comparison.
+// NaN fails the comparisons.
 func (p rawPoint) valid() bool {
-	return p.hasValue && p.time != 0 && p.value >= 0 && !math.IsInf(p.value, 1)
+	return p.hasValue && p.time != 0 && p.value >= 0 && p.value <= MaxPointTokens
 }
 
 // AddMetrics extracts token metric data points from md into b. Points of other metrics
@@ -64,16 +67,30 @@ func (b *Batch) AddMetrics(md pmetric.Metrics) {
 		sms := rm.ScopeMetrics()
 		for j := 0; j < sms.Len(); j++ {
 			scope := sms.At(j).Scope()
-			scopeID := appendStr(appendStr(nil, scope.Name()), scope.Version())
+			src := pointSource{
+				res:     res,
+				resID:   resID,
+				scopeID: appendStr(appendStr(nil, scope.Name()), scope.Version()),
+				scope:   clip(scope.Name()),
+			}
+			src.emitter = hashID(src.resID, src.scopeID)
 			ms := sms.At(j).Metrics()
 			for k := 0; k < ms.Len(); k++ {
-				b.addMetric(res, ms.At(k), resID, scopeID)
+				b.addMetric(src, ms.At(k))
 			}
 		}
 	}
 }
 
-func (b *Batch) addMetric(res Resource, m pmetric.Metric, resID, scopeID []byte) {
+// pointSource is what every point of one resource and scope has in common.
+type pointSource struct {
+	res            Resource
+	resID, scopeID []byte
+	emitter        [16]byte
+	scope          string
+}
+
+func (b *Batch) addMetric(src pointSource, m pmetric.Metric) {
 	tm, known := tokenMetrics[m.Name()]
 	if !known {
 		return
@@ -103,13 +120,15 @@ func (b *Batch) addMetric(res Resource, m pmetric.Metric, resID, scopeID []byte)
 		}
 		provider, legacyProvider := providerOf(p.attrs)
 		b.Points = append(b.Points, Point{
-			Resource:      res,
+			Resource:      src.res,
+			Emitter:       src.emitter,
+			Scope:         src.scope,
 			Family:        tm.family,
 			Kind:          kind,
 			Provider:      provider,
 			RequestModel:  str(p.attrs, keyRequestModel),
 			ResponseModel: str(p.attrs, keyResponseModel),
-			Series:        seriesID(resID, scopeID, metricID, appendAttrs(nil, p.attrs)),
+			Series:        hashID(src.resID, src.scopeID, metricID, appendAttrs(nil, p.attrs)),
 			Start:         start,
 			Time:          p.time.AsTime().UTC(),
 			Value:         p.value,
@@ -177,12 +196,13 @@ func histogramPoints[P histogramPoint](n int, at func(int) P) []rawPoint {
 	return pts
 }
 
-// seriesID hashes the identity of a time series: metric, instrument type, temporality,
-// every resource attribute, scope and every point attribute. All attributes are hashed,
-// not only the allowlisted ones, because two pods of one service or two token modalities
-// are different series whose cumulative values must not be subtracted from each other.
-// Metric attributes are not prompt content, and only the hash is kept.
-func seriesID(parts ...[]byte) [16]byte {
+// hashID hashes an identity. A series is its metric, instrument type, temporality, every
+// resource attribute, scope and every point attribute; an emitter is the resource and
+// scope. All attributes are hashed, not only the allowlisted ones, because two pods of one
+// service or two token modalities are different series whose cumulative values must not
+// be subtracted from each other. Resource and metric attributes are not prompt content,
+// and only the hash is kept.
+func hashID(parts ...[]byte) [16]byte {
 	h := fnv.New128a()
 	for _, p := range parts {
 		h.Write(p) // hash writes never fail

@@ -2,6 +2,7 @@ package source
 
 import (
 	"math"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -14,20 +15,24 @@ func (b *Batch) AddTraces(td ptrace.Traces) {
 	for i := 0; i < rss.Len(); i++ {
 		rs := rss.At(i)
 		res := resourceOf(rs.Resource().Attributes())
+		resID := appendAttrs(nil, rs.Resource().Attributes())
 		sss := rs.ScopeSpans()
 		for j := 0; j < sss.Len(); j++ {
+			scope := sss.At(j).Scope()
+			emitter := hashID(resID, appendStr(appendStr(nil, scope.Name()), scope.Version()))
 			spans := sss.At(j).Spans()
 			for k := 0; k < spans.Len(); k++ {
-				b.addSpan(res, spans.At(k))
+				b.addSpan(res, emitter, spans.At(k))
 			}
 		}
 	}
 }
 
-func (b *Batch) addSpan(res Resource, sp ptrace.Span) {
+func (b *Batch) addSpan(res Resource, emitter [16]byte, sp ptrace.Span) {
 	b.Stats.SpansSeen++
 	link := Link{Trace: sp.TraceID(), Span: sp.SpanID(), Parent: sp.ParentSpanID()}
-	if link.Span != ([8]byte{}) {
+	hasID := link.Span != ([8]byte{})
+	if hasID {
 		b.Links = append(b.Links, link)
 	}
 
@@ -44,8 +49,9 @@ func (b *Batch) addSpan(res Resource, sp ptrace.Span) {
 	if end == 0 {
 		end = sp.StartTimestamp()
 	}
-	if end == 0 {
-		// Without a timestamp the usage cannot be placed on a day or priced by date.
+	// Without a timestamp the usage cannot be placed on a day or priced by date. Without
+	// a span ID (invalid in OTLP) a re-delivered copy could not be recognised.
+	if end == 0 || !hasID {
 		b.Stats.InvalidSpans++
 		return
 	}
@@ -54,6 +60,7 @@ func (b *Batch) addSpan(res Resource, sp ptrace.Span) {
 	b.Spans = append(b.Spans, Span{
 		Link:          link,
 		Resource:      res,
+		Emitter:       emitter,
 		Operation:     str(attrs, keyOperation),
 		Provider:      provider,
 		RequestModel:  str(attrs, keyRequestModel),
@@ -113,8 +120,18 @@ func tokensOf(attrs pcommon.Map) (t Tokens, deprecated, ok bool) {
 	return t, deprecated, ok
 }
 
-// count reads a token count attribute. valid is false for negative, fractional or
-// non-numeric values.
+// Bounds on what one record may claim. Telemetry is untrusted: a single absurd value must
+// not be able to dominate, overflow or bloat a result.
+const (
+	// MaxSpanTokens is the largest token count accepted on one span. No call or agent run
+	// uses a trillion tokens; larger values are corrupt.
+	MaxSpanTokens = 1_000_000_000_000
+	// maxValueBytes caps every string kept from telemetry (names, models, IDs).
+	maxValueBytes = 256
+)
+
+// count reads a token count attribute. valid is false for negative, fractional,
+// non-numeric or implausibly large values.
 func count(attrs pcommon.Map, key string) (n int64, present, valid bool) {
 	v, found := attrs.Get(key)
 	if !found {
@@ -123,7 +140,7 @@ func count(attrs pcommon.Map, key string) (n int64, present, valid bool) {
 	switch v.Type() {
 	case pcommon.ValueTypeInt:
 		n = v.Int()
-		return n, true, n >= 0
+		return n, true, n >= 0 && n <= MaxSpanTokens
 	case pcommon.ValueTypeDouble:
 		n, valid = wholeTokens(v.Double())
 		return n, true, valid
@@ -135,16 +152,31 @@ func count(attrs pcommon.Map, key string) (n int64, present, valid bool) {
 // wholeTokens converts a float token count, rejecting negative, fractional, NaN and
 // out-of-range values.
 func wholeTokens(f float64) (int64, bool) {
-	if math.IsNaN(f) || f < 0 || f >= math.MaxInt64 || f != math.Trunc(f) {
+	if math.IsNaN(f) || f < 0 || f > MaxSpanTokens || f != math.Trunc(f) {
 		return 0, false
 	}
 	return int64(f), true
 }
 
+// str returns a string attribute, clipped to maxValueBytes.
 func str(attrs pcommon.Map, key string) string {
 	v, ok := attrs.Get(key)
 	if !ok || v.Type() != pcommon.ValueTypeStr {
 		return ""
 	}
-	return v.Str()
+	return clip(v.Str())
+}
+
+// clip shortens s to maxValueBytes on a rune boundary and marks the cut, so an oversized
+// value stays recognisable as one.
+func clip(s string) string {
+	if len(s) <= maxValueBytes {
+		return s
+	}
+	const mark = "…(truncated)"
+	cut := maxValueBytes - len(mark)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + mark
 }

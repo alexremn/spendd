@@ -196,3 +196,59 @@ func TestMergeLayersWithoutMutating(t *testing.T) {
 		t.Errorf("merged version = %q", merged.Version)
 	}
 }
+
+func TestDecimalIsExactAtAnyPrecision(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"0", "0"},
+		{"10", "10"},
+		{"12.50", "12.5"},
+		{"0.0000000000000000000001", "0.0000000000000000000001"}, // 22 places: more than float formatting keeps
+		{"123456789.000000000000000000000125", "123456789.000000000000000000000125"},
+	}
+	for _, tt := range tests {
+		r, err := ParseDecimal(tt.in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := Decimal(r); got != tt.want {
+			t.Errorf("Decimal(%s) = %s, want %s", tt.in, got, tt.want)
+		}
+	}
+	if got := Decimal(big.NewRat(-5, 4)); got != "-1.25" {
+		t.Errorf("Decimal(-5/4) = %s", got)
+	}
+	// 1/3 does not terminate: rounded, never an endless or empty string.
+	if got := Decimal(big.NewRat(1, 3)); got != "0.333333333333333333" {
+		t.Errorf("Decimal(1/3) = %s", got)
+	}
+	// A rate finer than a millionth of a cent still prices exactly.
+	rate, _ := ParseDecimal("0.0000000000001")
+	if got := Decimal(Cost(1, rate)); got != "0.0000000000000000001" {
+		t.Errorf("tiny cost = %s", got)
+	}
+}
+
+func TestBaseModelAndIsFor(t *testing.T) {
+	for in, want := range map[string]string{
+		"GPT-X-2025-08-07": "gpt-x", "claude-y-20250929": "claude-y", "gpt-x": "gpt-x", "o3-2025": "o3-2025", " m1 ": "m1",
+	} {
+		if got := BaseModel(in); got != want {
+			t.Errorf("BaseModel(%q) = %q, want %q", in, got, want)
+		}
+	}
+	tbl := mustParse(t, "  - {provider: p, model: m, input: 1}\n")
+	e, ok := tbl.Lookup("p", "m-20250101", time.Time{})
+	if !ok || e.IsFor("m-20250101") || !e.IsFor("M") {
+		t.Errorf("IsFor must tell the exact model from a snapshot priced through its base (ok=%v)", ok)
+	}
+}
+
+func TestRateReturnsACopy(t *testing.T) {
+	tbl := mustParse(t, "  - {provider: p, model: m, input: 3}\n")
+	e, _ := tbl.Lookup("p", "m", time.Time{})
+	r, _ := e.Rate(Input)
+	r.SetInt64(999)
+	if again, _ := e.Rate(Input); Decimal(again) != "3" {
+		t.Errorf("changing a returned rate changed the table: %s", Decimal(again))
+	}
+}

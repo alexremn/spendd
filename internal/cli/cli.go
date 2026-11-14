@@ -67,11 +67,12 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, version strin
 		return exitOK
 	case errors.Is(err, flag.ErrHelp):
 		return exitOK
+	// Errors can embed provider and model names taken from telemetry: never raw to a terminal.
 	case errors.Is(err, errUsage):
-		fmt.Fprintf(stderr, "spendd: %v\n", err)
+		fmt.Fprintf(stderr, "spendd: %s\n", output.Clean(err.Error()))
 		return exitUsage
 	default:
-		fmt.Fprintf(stderr, "spendd: %v\n", err)
+		fmt.Fprintf(stderr, "spendd: %s\n", output.Clean(err.Error()))
 		return exitError
 	}
 }
@@ -92,7 +93,7 @@ type telemetryFlags struct {
 
 func (t *telemetryFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&t.source, "source", "otlp-file", "telemetry source: otlp-file or otlp-http")
-	fs.StringVar(&t.listen, "listen", "127.0.0.1:4318", "otlp-http: address to receive OTLP/HTTP on")
+	fs.StringVar(&t.listen, "listen", "127.0.0.1:4318", "otlp-http: address to receive OTLP/HTTP on. Unauthenticated plaintext: anyone who can reach it can add fake usage or exhaust memory, so keep it on loopback or a trusted network")
 	fs.DurationVar(&t.duration, "duration", 30*time.Second, "otlp-http: how long to receive before analysing (Ctrl-C ends early)")
 	fs.StringVar(&t.teams, "teams", "", "teams.yaml mapping resource attributes to teams")
 	fs.StringVar(&t.prices, "prices", "", "price table layered on top of the embedded one")
