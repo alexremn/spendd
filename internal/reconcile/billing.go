@@ -3,6 +3,7 @@ package reconcile
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -40,14 +41,20 @@ type Line struct {
 	Cost     *big.Rat // USD
 }
 
+// ProviderDay is one provider on one UTC day.
+type ProviderDay struct{ Provider, Day string }
+
 // Export is a parsed billing export.
 type Export struct {
 	Format string
 	Lines  []Line
 	Days   []string // every day the export covers, including days with no cost; sorted, unique
-	// Providers the export covers, normalised and sorted. Telemetry of these providers on Days
-	// is reconciled even when the export has no line for it.
+	// Providers the export covers, normalised and sorted.
 	Providers []string
+	// Covered lists the provider-days the export speaks for, sorted by day and provider.
+	// Telemetry is reconciled only on these, even when the export has no cost line there;
+	// Days and Providers alone would also claim pairs the export says nothing about.
+	Covered []ProviderDay
 	// Incomplete is set when the last page of a paginated export says more pages exist.
 	Incomplete bool
 }
@@ -133,6 +140,9 @@ func parseCostReport(data []byte) (*Export, error) {
 		return nil, errors.New("no result has a cost_type: re-export with group_by[]=description, without it costs cannot be matched by model")
 	}
 	sort.Strings(exp.Days)
+	for _, d := range exp.Days {
+		exp.Covered = append(exp.Covered, ProviderDay{anthropicProvider, d})
+	}
 	return exp, nil
 }
 
@@ -208,9 +218,9 @@ var requiredColumns = []string{"date", "provider", "model", "cost_usd"}
 
 // parseCSV reads spendd's normalised billing CSV: a header naming date, provider, model and
 // cost_usd (any order and case; token_type is allowed and ignored), then one row per amount.
-// Unlike the cost report, which lists every day, a CSV covers only the days and providers it
-// has rows for. A row with an empty model and cost_usd 0 is the way to mark a day without
-// cost as covered: it puts the day and provider in scope and adds no line.
+// Unlike the cost report, which lists every day, a CSV covers only the provider-days it has
+// rows for. A row with an empty model and cost_usd 0 is the way to mark a provider's day
+// without cost as covered: it puts that provider-day in scope and adds no line.
 func parseCSV(data []byte) (*Export, error) {
 	// Excel writes a UTF-8 byte order mark, which would become part of the first column name.
 	data = bytes.TrimPrefix(data, []byte("\uFEFF"))
@@ -227,7 +237,7 @@ func parseCSV(data []byte) (*Export, error) {
 		return nil, fmt.Errorf("header: %w", err)
 	}
 	exp := &Export{Format: FormatCSV}
-	days, providers := map[string]bool{}, map[string]bool{}
+	covered := map[ProviderDay]bool{}
 	for {
 		rec, err := r.Read()
 		if errors.Is(err, io.EOF) {
@@ -241,15 +251,22 @@ func parseCSV(data []byte) (*Export, error) {
 			line, _ := r.FieldPos(0)
 			return nil, fmt.Errorf("line %d: %w", line, err)
 		}
-		days[l.Day], providers[l.Provider] = true, true
+		covered[ProviderDay{l.Provider, l.Day}] = true
 		if l.Model != "" || l.Cost.Sign() != 0 {
 			exp.Lines = append(exp.Lines, l)
 		}
 	}
-	if len(days) == 0 {
+	if len(covered) == 0 {
 		return nil, errors.New("the export covers no days: add a row per day; a row with an empty model and cost_usd 0 covers a day without cost")
 	}
+	days, providers := map[string]bool{}, map[string]bool{}
+	for pd := range covered {
+		days[pd.Day], providers[pd.Provider] = true, true
+	}
 	exp.Days, exp.Providers = slices.Sorted(maps.Keys(days)), slices.Sorted(maps.Keys(providers))
+	exp.Covered = slices.SortedFunc(maps.Keys(covered), func(a, b ProviderDay) int {
+		return cmp.Or(strings.Compare(a.Day, b.Day), strings.Compare(a.Provider, b.Provider))
+	})
 	return exp, nil
 }
 

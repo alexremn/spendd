@@ -187,7 +187,7 @@ func writeSummary(b *strings.Builder, r *analyze.Result, t analyze.Totals) {
 	note(c.DuplicateSpans, "re-delivered spans dropped")
 	note(c.AggregateSpans, "agent/aggregate spans skipped")
 	note(c.WrapperSpans, "wrapper spans skipped")
-	note(c.DownstreamSpans, "downstream spans skipped (counted at the caller)")
+	note(c.DownstreamSpans, "calls charged to the calling service")
 	note(c.DuplicateResponses, "duplicate responses dropped")
 	note(c.DuplicatePoints, "re-delivered points dropped")
 	note(c.SpansNotSelected, "spans not used (metrics selected)")

@@ -98,11 +98,11 @@ through every content-bearing field, every output format and every error path.
 Double counting is the usual way these numbers go wrong, so every exclusion is counted and shown.
 
 - Re-delivered spans (same trace and span ID) count once.
-- Within a service the innermost span is the call: agent, workflow and framework spans that wrap
-  it are skipped. An agent span with nothing beneath it is counted — it is the only record.
-- Across services the caller wins: when your app calls an instrumented gateway, the app's span is
-  counted and attributed to the app's team, not the gateway's.
-- Two spans reporting the same `gen_ai.response.id` count once.
+- The innermost span is the call: agent, workflow, framework and caller spans that wrap it are
+  skipped. An agent span with nothing beneath it is counted — it is the only record.
+- The outermost service is charged: when your app calls an instrumented gateway, the row has the
+  gateway's provider and model — the accurate ones — and your app's service and team.
+- Two calls reporting the same `gen_ai.response.id` count once.
 - Application retries that each got a response **are** counted — they were billed.
 - Spans *or* metrics per service, never both — also when the two pipelines label the service
   slightly differently. Cumulative counters are converted to deltas, one counter per start time.
@@ -114,7 +114,8 @@ What cannot be fixed is flagged instead of guessed:
 - spans are often sampled and metrics are not — when a service has both and they disagree by more
   than 5%, or its metrics name a model no span reports, you get a warning with the numbers;
 - two instrumentation scopes emitting the same token metric, counters that go backwards, a
-  wrapper span that reports more than the calls beneath it, a capture that had to refuse requests.
+  wrapper span that reports more than the calls beneath it, metrics matched to a service only
+  because a label is missing, a capture that had to refuse requests.
 
 Details and the reasoning behind each rule: [ARCHITECTURE.md](ARCHITECTURE.md#counting-tokens-once).
 

@@ -3,6 +3,7 @@
 package analyze
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math"
@@ -66,8 +67,8 @@ type Counting struct {
 	SpansCounted       int
 	DuplicateSpans     int // same trace and span ID delivered again
 	AggregateSpans     int // agent and workflow spans around counted calls, and fetch_response spans
-	WrapperSpans       int // other spans around a counted call of their own service
-	DownstreamSpans    int // spans below another service's usage span: counted at the caller
+	WrapperSpans       int // other spans around a counted call: frameworks, callers of a gateway
+	DownstreamSpans    int // counted spans made for another service's usage span, and charged to it
 	DuplicateResponses int // another span already reported the same response ID
 	SpansNotSelected   int // countable spans dropped because metrics were chosen
 	InvalidSpans       int
@@ -139,33 +140,38 @@ func Run(b *source.Batch, opts Options) (*Result, error) {
 		spanWarn = newWarnings() // spans are not used: what is odd about them does not matter
 	}
 	sel := selectSpans(b, c, spanWarn)
-	spans := sel.counted
+	calls := sel.counted
 	if opts.CountFrom == CountMetrics {
-		c.SpansNotSelected, spans = len(spans), nil
+		c.SpansNotSelected, calls = len(calls), nil
 	}
 	covered := coveredBy(sel.services)
 	skip := func(r source.Resource) bool {
-		return opts.CountFrom == CountSpans || (opts.CountFrom == CountAuto && covered(r))
+		return opts.CountFrom == CountSpans || (opts.CountFrom == CountAuto && covered.has(r))
 	}
 	fromMetrics, err := metricUsage(b.Points, skip, c, warn, res)
 	if err != nil {
 		return nil, err
 	}
+	fromSpans := spanRecords(calls, c, res)
 
+	// Every usage span is evidence of how its emitter reports totals, counted or not, and
+	// so are the metric records: one instrumentation follows one convention.
+	found := conventions(slices.Concat(evidence(sel.usage), fromMetrics))
 	agg := map[bucket]int64{}
-	exclusive := map[string]bool{} // services that reported exclusive totals, from either signal
-	if err := add(agg, spanRecords(spans, c, res), SignalSpans, c, exclusive); err != nil {
+	exclusive := map[string]bool{} // services whose totals were taken as exclusive
+	if err := add(agg, fromSpans, SignalSpans, found, c, exclusive); err != nil {
 		return nil, err
 	}
-	if err := add(agg, fromMetrics, SignalMetrics, c, exclusive); err != nil {
+	if err := add(agg, fromMetrics, SignalMetrics, found, c, exclusive); err != nil {
 		return nil, err
 	}
 	if len(exclusive) > 0 {
 		warn.add(fmt.Sprintf("totals that exclude cached or reasoning tokens were reported by %s; they were used as reported instead of being reduced by those tokens",
 			list(slices.Sorted(maps.Keys(exclusive)))))
 	}
+	covered.warn(warn)
 	if opts.CountFrom == CountAuto {
-		crossCheck(sel.own, b.Points, covered, warn)
+		crossCheck(sel.own, b.Points, covered.has, warn)
 	}
 	if res.Rows, err = price(agg, opts, warn); err != nil {
 		return nil, err
@@ -211,19 +217,30 @@ func (r *Result) observe(t time.Time) {
 	}
 }
 
-// spanRecords turns counted spans into records.
-func spanRecords(spans []source.Span, c *Counting, res *Result) []record {
-	recs := make([]record, 0, len(spans))
-	for _, s := range spans {
+// spanRecords turns counted calls into records: the span's data, attributed to the
+// service the call was made for.
+func spanRecords(calls []call, c *Counting, res *Result) []record {
+	recs := make([]record, 0, len(calls))
+	for _, k := range calls {
+		s := k.span
 		c.SpansCounted++
 		if s.Deprecated {
 			c.DeprecatedSpans++
 		}
 		res.observe(s.End)
 		recs = append(recs, record{
-			res: s.Resource, emitter: s.Emitter, provider: s.Provider,
+			res: k.res, emitter: s.Emitter, provider: s.Provider,
 			model: model(s.ResponseModel, s.RequestModel), day: day(s.End), tokens: s.Tokens,
 		})
+	}
+	return recs
+}
+
+// evidence turns usage spans into records for conventions only.
+func evidence(spans []source.Span) []record {
+	recs := make([]record, 0, len(spans))
+	for _, s := range spans {
+		recs = append(recs, record{emitter: s.Emitter, provider: s.Provider, tokens: s.Tokens})
 	}
 	return recs
 }
@@ -238,22 +255,68 @@ func sameService(a, b source.Resource) bool {
 		agree(a.K8sNamespace, b.K8sNamespace) && agree(a.Environment, b.Environment)
 }
 
-// coveredBy returns a function reporting whether a resource is one of the services that
-// report usage on spans, by sameService.
-func coveredBy(services map[source.Resource]bool) func(source.Resource) bool {
-	byName := map[string][]source.Resource{}
+// coverage answers whether a metric resource is one of the services that report usage on
+// spans, by sameService, and remembers the answers that rest on a missing attribute.
+type coverage struct {
+	byName  map[string][]source.Resource
+	memo    map[source.Resource]bool
+	lenient map[source.Resource]source.Resource // metric resource -> span resource it was matched to
+}
+
+func coveredBy(services map[source.Resource]bool) *coverage {
+	cv := &coverage{byName: map[string][]source.Resource{}, memo: map[source.Resource]bool{}, lenient: map[source.Resource]source.Resource{}}
 	for s := range services {
-		byName[s.ServiceName] = append(byName[s.ServiceName], s)
+		cv.byName[s.ServiceName] = append(cv.byName[s.ServiceName], s)
 	}
-	memo := map[source.Resource]bool{}
-	return func(r source.Resource) bool {
-		covered, ok := memo[r]
-		if !ok {
-			covered = slices.ContainsFunc(byName[r.ServiceName], func(s source.Resource) bool { return sameService(s, r) })
-			memo[r] = covered
-		}
+	for _, rs := range cv.byName {
+		slices.SortFunc(rs, compareResources) // the match reported must not depend on map order
+	}
+	return cv
+}
+
+func (cv *coverage) has(r source.Resource) bool {
+	covered, ok := cv.memo[r]
+	if ok {
 		return covered
 	}
+	candidates := cv.byName[r.ServiceName]
+	if slices.Contains(candidates, r) {
+		covered = true
+	} else if i := slices.IndexFunc(candidates, func(s source.Resource) bool { return sameService(s, r) }); i >= 0 {
+		covered = true
+		cv.lenient[r] = candidates[i]
+	}
+	cv.memo[r] = covered
+	return covered
+}
+
+// warn names every match that rests on an attribute one signal does not carry. It is the
+// right call when the two pipelines label one service differently, and a silent loss when
+// they are two deployments, so it is always said.
+func (cv *coverage) warn(warn *warnings) {
+	for m, s := range cv.lenient {
+		warn.add(fmt.Sprintf("service %q: its metrics (%s) were taken to describe the same service as its spans (%s) and were not counted; if they are different deployments, label both signals alike",
+			orUnknown(m.ServiceName), describe(m), describe(s)))
+	}
+}
+
+// describe renders the attributes that tell deployments of a service apart.
+func describe(r source.Resource) string {
+	var parts []string
+	for _, kv := range [][2]string{{"service.namespace", r.ServiceNamespace}, {"k8s.namespace.name", r.K8sNamespace}, {"environment", r.Environment}} {
+		if kv[1] != "" {
+			parts = append(parts, kv[0]+"="+kv[1])
+		}
+	}
+	if len(parts) == 0 {
+		return "no namespace or environment"
+	}
+	return strings.Join(parts, ", ")
+}
+
+func compareResources(a, b source.Resource) int {
+	return cmp.Or(compare(a.ServiceName, b.ServiceName), compare(a.ServiceNamespace, b.ServiceNamespace),
+		compare(a.K8sNamespace, b.K8sNamespace), compare(a.Environment, b.Environment))
 }
 
 // convention says which subsets an emitter leaves out of the totals it reports.
@@ -277,11 +340,13 @@ func conventions(recs []record) map[conventionKey]convention {
 		cv := found[k]
 		cv.read = cv.read || r.tokens.CacheRead > r.tokens.Input
 		cv.reasoning = cv.reasoning || r.tokens.Reasoning > r.tokens.Output
+		// An emitter that reports cache reads next to its input does the same for writes.
+		cv.write = cv.write || cv.read
 		if cv != (convention{}) {
 			found[k] = cv
 		}
 	}
-	// Cache writes are judged against what is left once reads are accounted for.
+	// Otherwise cache writes are judged against what is left once reads are subtracted.
 	for _, r := range recs {
 		k := conventionKey{r.emitter, r.provider}
 		cv := found[k]
@@ -297,14 +362,13 @@ func conventions(recs []record) map[conventionKey]convention {
 	return found
 }
 
-// add splits records into billable token types and adds them to agg. Services whose
-// totals were taken as exclusive are added to exclusive.
-func add(agg map[bucket]int64, recs []record, signal string, c *Counting, exclusive map[string]bool) error {
-	found := conventions(recs)
+// add splits records into billable token types by the conventions found and adds them to
+// agg. Services whose totals were taken as exclusive are added to exclusive.
+func add(agg map[bucket]int64, recs []record, signal string, found map[conventionKey]convention, c *Counting, exclusive map[string]bool) error {
 	for _, r := range recs {
 		t, cv := r.tokens, found[conventionKey{r.emitter, r.provider}]
 		input, output := t.Input, t.Output
-		// By construction of conventions none of these subtractions goes below zero.
+		// None of these goes below zero: found was inferred from a superset of recs.
 		if !cv.read {
 			input -= t.CacheRead
 		}
@@ -402,14 +466,14 @@ func price(agg map[bucket]int64, opts Options, warn *warnings) ([]Row, error) {
 	}
 	sort.Slice(rows, func(i, j int) bool {
 		a, b := rows[i], rows[j]
-		for _, cmp := range []int{
+		for _, d := range []int{
 			compare(a.Day, b.Day), compare(a.Team, b.Team), compare(a.Service, b.Service),
 			compare(a.ServiceNamespace, b.ServiceNamespace), compare(a.K8sNamespace, b.K8sNamespace),
 			compare(a.Environment, b.Environment), compare(a.Provider, b.Provider),
 			compare(a.Model, b.Model), order[a.TokenType] - order[b.TokenType], compare(a.Signal, b.Signal),
 		} {
-			if cmp != 0 {
-				return cmp < 0
+			if d != 0 {
+				return d < 0
 			}
 		}
 		return false

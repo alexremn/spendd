@@ -1,0 +1,12 @@
+TEAM          SERVICE       MODEL              TOKEN TYPE  TOKENS  COST (USD)
+(unassigned)  checkout-api  claude-sonnet-5-5  input       10,000      0.0200
+(unassigned)  checkout-api  claude-sonnet-5-5  output       2,000      0.0200
+(unassigned)  search-api    claude-sonnet-5-5  input        5,000      0.0100
+(unassigned)  search-api    claude-sonnet-5-5  output       1,000      0.0100
+TOTAL                                                      18,000      0.0600
+
+Window:     2026-11-12T10:00:02Z .. 2026-11-12T10:00:12Z (UTC)
+Unassigned: $0.0600 (100.0%) matched no team
+Counted:    2 spans counted · 1 wrapper spans skipped · 1 calls charged to the calling service · 1 duplicate responses dropped · 2 points not used (other signal or family selected)
+Semconv:    https://opentelemetry.io/schemas/gen-ai-dev/1.42.0-dev @ e6658f14c9d9
+Prices:     table 2026-11-14, USD list prices

@@ -32,14 +32,25 @@ type spanKey struct {
 	span  [8]byte
 }
 
+// call is one billed model call: the innermost span that describes it, and the service
+// it is attributed to.
+type call struct {
+	span source.Span     // provider, model, tokens, time: the record closest to the provider
+	res  source.Resource // the outermost service that reports usage for it: who spent it
+}
+
 // selection is the outcome of span selection.
 type selection struct {
 	// counted holds every billed call exactly once.
-	counted []source.Span
+	counted []call
 	// own is each service's own complete view: its innermost usage spans, whether or not
-	// another service's span was counted for them. It is what the service's metrics report.
+	// a span of another service was counted for the same call. It is what the service's
+	// metrics report.
 	own []source.Span
-	// services are the resources that report usage on spans at all.
+	// usage is every distinct usage span, counted or not: evidence of how its emitter
+	// reports totals.
+	usage []source.Span
+	// services are the resources that report usage on spans.
 	services map[source.Resource]bool
 }
 
@@ -47,47 +58,45 @@ type selection struct {
 // ARCHITECTURE.md. Every exclusion is recorded in c.
 //
 // A call is often described by several spans: an agent span that sums its turns, a
-// framework span around an SDK span, an application span around a gateway's. Within one
-// service the innermost span is the call itself, so it is counted and the spans around it
-// are not. Across services the outermost wins: the caller is the one that spent the
-// money, and a gateway must not absorb every team's cost.
+// framework span around an SDK span, an application span around a gateway's. The
+// innermost one is the call itself and the closest to the provider, so its provider,
+// model, tokens and response ID are the ones counted; the spans around it repeat it.
+// The cost is attributed to the outermost service that reports usage for the call: the
+// caller spent the money, and a shared gateway must not absorb every team's cost.
 func selectSpans(b *source.Batch, c *Counting, warn *warnings) selection {
 	sel := selection{services: map[source.Resource]bool{}}
-	var spans []source.Span
 	for _, s := range uniqueSpans(b.Spans, c) {
-		sel.services[s.Resource] = true
 		if s.Operation == opFetchResponse {
 			c.AggregateSpans++
 			continue
 		}
-		spans = append(spans, s)
+		sel.services[s.Resource] = true
+		sel.usage = append(sel.usage, s)
 	}
+	spans := sel.usage
 	above := usageAbove(b.Links, spans)
 
-	downstream := foreignAbove(spans, above)
-	around := make([]bool, len(spans)) // has a counted span of its own service beneath it
+	around := make([]bool, len(spans)) // has a usage span beneath it
 	for i := range spans {
-		if downstream[i] {
-			c.DownstreamSpans++
-			continue
-		}
-		// Every usage span above one that is not downstream belongs to the same service.
 		for j := above[i]; j >= 0 && !around[j]; j = above[j] {
 			around[j] = true
 		}
 	}
-
-	var leaves []source.Span
+	top := topmost(above)
+	var leaves []call
 	var leafAt []int
 	for i, s := range spans {
 		switch {
-		case downstream[i]:
 		case around[i] && aggregating[s.Operation]:
 			c.AggregateSpans++
 		case around[i]:
 			c.WrapperSpans++
 		default:
-			leaves = append(leaves, s)
+			leaf := call{span: s, res: spans[top[i]].Resource}
+			if leaf.res != s.Resource {
+				c.DownstreamSpans++
+			}
+			leaves = append(leaves, leaf)
 			leafAt = append(leafAt, i)
 		}
 	}
@@ -96,6 +105,30 @@ func selectSpans(b *source.Batch, c *Counting, warn *warnings) selection {
 	sel.own = ownView(spans, above)
 	sel.counted = uniqueResponses(leaves, c)
 	return sel
+}
+
+// topmost returns, for each span, the index of the outermost usage span above it, or its
+// own index when there is none.
+func topmost(above []int) []int {
+	top := make([]int, len(above))
+	done := make([]bool, len(above))
+	for start := range above {
+		var path []int
+		i := start
+		for !done[i] && above[i] >= 0 {
+			path = append(path, i)
+			i = above[i]
+		}
+		root := i
+		if done[i] {
+			root = top[i]
+		}
+		top[i], done[i] = root, true
+		for _, k := range path {
+			top[k], done[k] = root, true
+		}
+	}
+	return top
 }
 
 // uniqueSpans drops exact re-deliveries: the same trace and span ID again.
@@ -199,34 +232,6 @@ func cutCycles(spans []source.Span, above []int) {
 	}
 }
 
-// foreignAbove reports, per span, whether a usage span of another service is among its
-// ancestors: that service made the call, and is the one counted for it.
-func foreignAbove(spans []source.Span, above []int) []bool {
-	const unknown, no, yes = 0, 1, 2
-	state := make([]uint8, len(spans))
-	for start := range spans {
-		var path []int
-		i := start
-		for i >= 0 && state[i] == unknown {
-			path = append(path, i)
-			i = above[i]
-		}
-		// Resolve from the top of the walked path down: each span depends on the one above.
-		for n := len(path) - 1; n >= 0; n-- {
-			k, up := path[n], above[path[n]]
-			state[k] = no
-			if up >= 0 && (spans[up].Resource != spans[k].Resource || state[up] == yes) {
-				state[k] = yes
-			}
-		}
-	}
-	foreign := make([]bool, len(spans))
-	for i, s := range state {
-		foreign[i] = s == yes
-	}
-	return foreign
-}
-
 // ownView returns the spans that have no usage span of their own service beneath them.
 func ownView(spans []source.Span, above []int) []source.Span {
 	around := make([]bool, len(spans))
@@ -271,26 +276,35 @@ func warnShortfall(spans []source.Span, above []int, around []bool, leafAt []int
 	}
 }
 
-// uniqueResponses keeps one span per provider response: a response is one billing event,
-// however many spans report it. The earliest span wins.
-func uniqueResponses(leaves []source.Span, c *Counting) []source.Span {
+// uniqueResponses keeps one call per provider response: a response is one billing event,
+// however many spans report it. The earliest to end is the closest to the provider and
+// is kept. When trace context was lost between an application and its gateway, both
+// report the response in separate traces; a span of another service that encloses the
+// kept one in time is its caller, and the call is attributed to that service.
+func uniqueResponses(leaves []call, c *Counting) []call {
 	sorted := slices.Clone(leaves)
-	slices.SortStableFunc(sorted, func(a, b source.Span) int {
-		return cmp.Or(a.End.Compare(b.End), compareSpans(a, b))
+	slices.SortStableFunc(sorted, func(a, b call) int {
+		return cmp.Or(a.span.End.Compare(b.span.End), compareSpans(a.span, b.span))
 	})
 	type responseKey struct{ provider, id string }
-	seen := map[responseKey]bool{}
-	counted := make([]source.Span, 0, len(sorted))
-	for _, s := range sorted {
-		if s.ResponseID != "" {
-			k := responseKey{s.Provider, s.ResponseID}
-			if seen[k] {
-				c.DuplicateResponses++
-				continue
-			}
-			seen[k] = true
+	kept := map[responseKey]int{}
+	counted := make([]call, 0, len(sorted))
+	for _, l := range sorted {
+		if l.span.ResponseID == "" {
+			counted = append(counted, l)
+			continue
 		}
-		counted = append(counted, s)
+		k := responseKey{l.span.Provider, l.span.ResponseID}
+		i, seen := kept[k]
+		if !seen {
+			kept[k] = len(counted)
+			counted = append(counted, l)
+			continue
+		}
+		c.DuplicateResponses++
+		if first := counted[i].span; !l.span.Start.IsZero() && !first.Start.IsZero() && !l.span.Start.After(first.Start) {
+			counted[i].res = l.res // ends later and starts no later: it encloses the call
+		}
 	}
 	return counted
 }

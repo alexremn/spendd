@@ -133,6 +133,7 @@ type oddities struct {
 	early       int     // streams whose first value may hold usage from earlier days
 	earlyTokens float64 // their input and output: cache and reasoning are subsets of those
 	decreases   int     // a counter went down without a new start time
+	backwards   int     // a counter with an earlier start time appeared after a later one ended
 }
 
 func (o *oddities) warn(warn *warnings) {
@@ -143,6 +144,10 @@ func (o *oddities) warn(warn *warnings) {
 	if o.decreases > 0 {
 		warn.add(fmt.Sprintf("cumulative token counters decreased %d times without a new start time and were counted as restarts; if several processes report the same series (no service.instance.id or k8s.pod.name on the resource), metric totals are inflated",
 			o.decreases))
+	}
+	if o.backwards > 0 {
+		warn.add(fmt.Sprintf("cumulative token counters reported an earlier start time after a later one %d times; each start time was counted as its own counter, which counts tokens twice if it is one process whose start time moved",
+			o.backwards))
 	}
 }
 
@@ -158,11 +163,12 @@ func contributions(pts []source.Point, c *Counting, res *Result, odd *oddities) 
 	})
 	out := make([]source.Point, 0, len(sorted))
 	var prev source.Point
+	var seen [][2]time.Time // first and last observation of each cumulative counter, in start order
 	for i, p := range sorted {
 		sameCounter := i > 0 && p.Start.Equal(prev.Start)
-		// A re-delivered point. Two delta points for the same interval with different
-		// values come from different processes and both count.
-		if sameCounter && p.Time.Equal(prev.Time) && (p.Cumulative || p.Value == prev.Value) {
+		// The same observation again is a re-delivery. The same instant with another value
+		// is another process that cannot be told apart, and counts.
+		if sameCounter && p.Time.Equal(prev.Time) && p.Value == prev.Value {
 			c.DuplicatePoints++
 			continue
 		}
@@ -171,10 +177,14 @@ func contributions(pts []source.Point, c *Counting, res *Result, odd *oddities) 
 		case !p.Cumulative:
 		case !sameCounter:
 			odd.first(p)
+			seen = append(seen, [2]time.Time{p.Time, p.Time})
 		case p.Value >= prev.Value:
 			added = p.Value - prev.Value
 		default:
 			odd.decreases++
+		}
+		if p.Cumulative {
+			seen[len(seen)-1][1] = p.Time
 		}
 		prev = p
 		c.PointsCounted++
@@ -184,6 +194,19 @@ func contributions(pts []source.Point, c *Counting, res *Result, odd *oddities) 
 		res.observe(p.Time)
 		p.Value = added
 		out = append(out, p)
+	}
+	// A restart begins a counter with a later start time, observed later. One with an
+	// earlier start time that is first observed after a later one has ended is not that.
+	// Any earlier start counts, not only the previous one: a long-lived counter in between
+	// must not hide it.
+	var latestFirst time.Time // latest first observation among the earlier starts
+	for i, s := range seen {
+		if i > 0 && latestFirst.After(s[1]) {
+			odd.backwards++
+		}
+		if s[0].After(latestFirst) {
+			latestFirst = s[0]
+		}
 	}
 	return out
 }
@@ -236,7 +259,12 @@ func toRecords(sums map[recordKey]kindSums) ([]record, error) {
 const crossCheckTolerance = 0.05
 
 // inOut is reported input and output totals: input with cached, output with reasoning.
-type inOut struct{ in, out int64 }
+// Floats, because these sums are only compared and must not wrap.
+type inOut struct{ in, out float64 }
+
+func (t inOut) plus(tokens source.Tokens) inOut {
+	return inOut{t.in + float64(tokens.Input), t.out + float64(tokens.Output)}
+}
 
 // crossCheck compares, for services counted from spans, the spans with the service's
 // metric points, which were not counted. Spans are often sampled while metrics are not,
@@ -260,41 +288,48 @@ func crossCheck(own []source.Span, points []source.Point, covered func(source.Re
 	type modelKey struct{ service, provider, model string }
 	bySpans, traced := map[string]inOut{}, map[modelKey]bool{}
 	for _, s := range own {
-		if !slices.ContainsFunc(measured[s.Resource.ServiceName], func(m source.Resource) bool { return sameService(s.Resource, m) }) {
+		name := s.Resource.ServiceName
+		if !slices.ContainsFunc(measured[name], func(m source.Resource) bool { return sameService(s.Resource, m) }) {
 			continue
 		}
-		t := bySpans[s.Resource.ServiceName]
-		bySpans[s.Resource.ServiceName] = inOut{t.in + s.Tokens.Input, t.out + s.Tokens.Output}
+		bySpans[name] = bySpans[name].plus(s.Tokens)
 		for _, m := range []string{s.RequestModel, s.ResponseModel} {
-			traced[modelKey{s.Resource.ServiceName, s.Provider, pricing.BaseModel(m)}] = true
+			traced[modelKey{name, s.Provider, pricing.BaseModel(m)}] = true
 		}
 	}
-	byMetrics, untraced := map[string]inOut{}, map[modelKey]int64{}
+	byMetrics := map[string]inOut{}
+	untraced := map[string]map[string]float64{} // service -> provider/model -> tokens
 	for _, r := range metrics {
 		name := r.res.ServiceName
-		t := byMetrics[name]
-		byMetrics[name] = inOut{t.in + r.tokens.Input, t.out + r.tokens.Output}
-		if k := (modelKey{name, r.provider, pricing.BaseModel(r.model)}); !traced[k] {
-			untraced[k] += r.tokens.Input + r.tokens.Output
+		byMetrics[name] = byMetrics[name].plus(r.tokens)
+		tokens := float64(r.tokens.Input) + float64(r.tokens.Output)
+		if base := pricing.BaseModel(r.model); !traced[modelKey{name, r.provider, base}] && tokens > 0 {
+			if untraced[name] == nil {
+				untraced[name] = map[string]float64{}
+			}
+			untraced[name][orUnknown(r.provider)+"/"+orUnknown(base)] += tokens
 		}
 	}
 	const advice = "spans may be sampled or not cover every call; compare with --count-from metrics"
 	for name, m := range byMetrics {
 		if s := bySpans[name]; differs(s.in, m.in) || differs(s.out, m.out) {
-			warn.add(fmt.Sprintf("service %q: spans report %d input / %d output tokens but its metrics report %d / %d; %s",
+			warn.add(fmt.Sprintf("service %q: spans report %.0f input / %.0f output tokens but its metrics report %.0f / %.0f; %s",
 				orUnknown(name), s.in, s.out, m.in, m.out, advice))
 		}
 	}
-	for k, tokens := range untraced {
-		if tokens > 0 {
-			warn.add(fmt.Sprintf("service %q: its metrics report %d tokens for %s/%s but no span does, so they are not counted; %s",
-				orUnknown(k.service), tokens, orUnknown(k.provider), orUnknown(k.model), advice))
+	for name, models := range untraced {
+		names := slices.Sorted(maps.Keys(models))
+		var total float64
+		for _, m := range names { // in a fixed order: float sums depend on it
+			total += models[m]
 		}
+		warn.add(fmt.Sprintf("service %q: its metrics report %.0f tokens for %s but no span does, so they are not counted; %s",
+			orUnknown(name), total, list(names), advice))
 	}
 }
 
 // differs reports whether a span total and a metric total disagree. A kind the metrics
 // do not report is not compared.
-func differs(spans, metrics int64) bool {
-	return metrics > 0 && math.Abs(float64(spans-metrics)) > crossCheckTolerance*float64(max(spans, metrics))
+func differs(spans, metrics float64) bool {
+	return metrics > 0 && math.Abs(spans-metrics) > crossCheckTolerance*max(spans, metrics)
 }

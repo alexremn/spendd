@@ -157,7 +157,8 @@ func TestReconcileTableDoesNotNetAndShowsCredits(t *testing.T) {
 	rep := reconcile.Run(
 		&analyze.Result{Rows: []analyze.Row{row("n1", "50"), row("n2", "150")}, PriceTableVersion: "v"},
 		&reconcile.Export{Format: reconcile.FormatCSV, Days: []string{day}, Providers: []string{"anthropic"},
-			Lines: []reconcile.Line{line("n1", "100"), line("n2", "100"), line("credit-model", "-50")}},
+			Covered: []reconcile.ProviderDay{{Provider: "anthropic", Day: day}},
+			Lines:   []reconcile.Line{line("n1", "100"), line("n2", "100"), line("credit-model", "-50")}},
 	)
 	var out bytes.Buffer
 	if err := ReconcileTable(&out, rep); err != nil {

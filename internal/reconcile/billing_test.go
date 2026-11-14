@@ -364,3 +364,34 @@ func TestParseCostReportFlagsIncompleteExport(t *testing.T) {
 		})
 	}
 }
+
+func TestParseCovered(t *testing.T) {
+	tests := []struct {
+		name, format, input string
+		want                []ProviderDay
+	}{
+		{
+			name:   "cost report covers anthropic on every bucket day",
+			format: FormatAnthropic,
+			input:  page(bucket("2026-11-11"), bucket("2026-11-10", tok("m", "1"))),
+			want:   []ProviderDay{{"anthropic", "2026-11-10"}, {"anthropic", "2026-11-11"}},
+		},
+		{
+			name:   "csv covers exactly the provider-days with rows, zero-cost rows included",
+			format: FormatCSV,
+			input:  "date,provider,model,cost_usd\n2026-11-13,OpenAI,gpt,2\n2026-11-12,anthropic,m,1\n2026-11-13,anthropic,,0\n2026-11-12,anthropic,m,3\n",
+			want:   []ProviderDay{{"anthropic", "2026-11-12"}, {"anthropic", "2026-11-13"}, {"openai", "2026-11-13"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			exp, err := Parse([]byte(tt.input), tt.format)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(exp.Covered, tt.want) {
+				t.Errorf("covered = %v, want %v", exp.Covered, tt.want)
+			}
+		})
+	}
+}

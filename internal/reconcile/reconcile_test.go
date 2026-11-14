@@ -28,6 +28,16 @@ func trow(day, provider, model, cost string, tokens int64) analyze.Row {
 	return r
 }
 
+// coverAll makes a hand-built export cover every provider on every day, as a cost report does.
+func coverAll(e *Export) *Export {
+	for _, d := range e.Days {
+		for _, p := range e.Providers {
+			e.Covered = append(e.Covered, ProviderDay{p, d})
+		}
+	}
+	return e
+}
+
 func bill(day, provider, model, kind, cost string) Line {
 	return Line{Day: day, Provider: provider, Model: model, Kind: kind, Cost: rat(cost)}
 }
@@ -75,7 +85,7 @@ func TestRunStatus(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			exp := &Export{Format: FormatCSV, Days: []string{day}, Providers: []string{"anthropic"}}
+			exp := coverAll(&Export{Format: FormatCSV, Days: []string{day}, Providers: []string{"anthropic"}})
 			if tt.billed != "" {
 				exp.Lines = append(exp.Lines, bill(day, "anthropic", "m", KindTokens, tt.billed))
 			}
@@ -109,7 +119,7 @@ func TestRunStatus(t *testing.T) {
 // joinFixture covers the union of keys, a case-insensitive model join, scope by provider and
 // day, unpriced tokens and Other aggregation.
 func joinFixture() (*analyze.Result, *Export) {
-	exp := &Export{
+	exp := coverAll(&Export{
 		Format:    FormatAnthropic,
 		Days:      []string{"2026-11-10", "2026-11-11"},
 		Providers: []string{"anthropic"},
@@ -121,7 +131,7 @@ func joinFixture() (*analyze.Result, *Export) {
 			bill("2026-11-10", "anthropic", "", "web_search", "0.03"),
 			bill("2026-11-10", "anthropic", "", "web_search", "0.02"),
 		},
-	}
+	})
 	res := &analyze.Result{
 		PriceTableVersion: "2026-11-14",
 		Rows: []analyze.Row{
@@ -205,11 +215,11 @@ func assertTotals(t *testing.T, rep *Report, want map[string]string) {
 // A model telemetry over-claims does not explain another model's bill.
 func TestRunDoesNotNetOverAgainstUnderAttribution(t *testing.T) {
 	const day = "2026-11-10"
-	exp := &Export{Format: FormatCSV, Days: []string{day}, Providers: []string{"anthropic"}, Lines: []Line{
+	exp := coverAll(&Export{Format: FormatCSV, Days: []string{day}, Providers: []string{"anthropic"}, Lines: []Line{
 		bill(day, "anthropic", "n1", KindTokens, "100"),
 		bill(day, "anthropic", "n2", KindTokens, "100"),
 		bill(day, "anthropic", "credit-model", KindTokens, "-50"),
-	}}
+	}})
 	res := &analyze.Result{Rows: []analyze.Row{trow(day, "anthropic", "n1", "50", 1), trow(day, "anthropic", "n2", "150", 1)}}
 
 	rep := Run(res, exp)
@@ -403,7 +413,7 @@ func TestRunCarriesOverAnalysisWarningsAndFlagsIncompleteExport(t *testing.T) {
 		Rows:     []analyze.Row{trow(day, "anthropic", "m", "1", 10)},
 		Warnings: []string{"3 spans dropped", "3 spans dropped", "service \"a\": spans may be sampled"},
 	}
-	exp := &Export{Format: FormatAnthropic, Days: []string{day}, Providers: []string{"anthropic"}, Lines: []Line{bill(day, "anthropic", "m", KindTokens, "1")}}
+	exp := coverAll(&Export{Format: FormatAnthropic, Days: []string{day}, Providers: []string{"anthropic"}, Lines: []Line{bill(day, "anthropic", "m", KindTokens, "1")}})
 
 	complete := Run(res, exp)
 	exp.Incomplete = true
@@ -418,5 +428,63 @@ func TestRunCarriesOverAnalysisWarningsAndFlagsIncompleteExport(t *testing.T) {
 	}
 	if len(res.Warnings) != 3 {
 		t.Errorf("Run modified the analysis warnings: %q", res.Warnings)
+	}
+}
+
+// A CSV speaks only for the provider-days it has rows for: anthropic on the 12th and openai on
+// the 13th say nothing about anthropic on the 13th or openai on the 12th.
+func TestRunScopesByProviderDay(t *testing.T) {
+	res := &analyze.Result{Rows: []analyze.Row{
+		trow("2026-11-12", "anthropic", "claude-sonnet-5-5", "1", 100),
+		trow("2026-11-13", "anthropic", "claude-sonnet-5-5", "0.3", 100),
+		trow("2026-11-12", "openai", "gpt-6.1-sol", "0.4", 100),
+		trow("2026-11-13", "openai", "gpt-6.1-sol", "2", 100),
+	}}
+	const twoProviders = "date,provider,model,cost_usd\n2026-11-12,anthropic,claude-sonnet-5-5,1\n2026-11-13,openai,gpt-6.1-sol,2\n"
+	tests := []struct {
+		name           string
+		csv            string
+		wantRows       []string
+		wantOutOfScope string
+	}{
+		{
+			name: "stray provider-days are out of scope",
+			csv:  twoProviders,
+			wantRows: []string{
+				"2026-11-12 anthropic claude-sonnet-5-5 billed=1 attributed=1 unattributed=0 coverage=1.0000 unpriced=0 matched",
+				"2026-11-13 openai gpt-6.1-sol billed=2 attributed=2 unattributed=0 coverage=1.0000 unpriced=0 matched",
+			},
+			wantOutOfScope: "0.7",
+		},
+		{
+			name: "a zero-cost row covers its provider-day only",
+			csv:  twoProviders + "2026-11-13,anthropic,,0\n",
+			wantRows: []string{
+				"2026-11-12 anthropic claude-sonnet-5-5 billed=1 attributed=1 unattributed=0 coverage=1.0000 unpriced=0 matched",
+				"2026-11-13 anthropic claude-sonnet-5-5 billed=0 attributed=0.3 unattributed=-0.3 coverage=nil unpriced=0 not_billed",
+				"2026-11-13 openai gpt-6.1-sol billed=2 attributed=2 unattributed=0 coverage=1.0000 unpriced=0 matched",
+			},
+			wantOutOfScope: "0.4",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			exp, err := Parse([]byte(tt.csv), FormatCSV)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			rep := Run(res, exp)
+
+			if got := rowStrings(rep.Rows); !slices.Equal(got, tt.wantRows) {
+				t.Errorf("rows:\n got %q\nwant %q", got, tt.wantRows)
+			}
+			assertTotals(t, rep, map[string]string{
+				"out of scope": tt.wantOutOfScope, "providers": "anthropic,openai", "days": "2026-11-12,2026-11-13",
+			})
+			if !strings.Contains(strings.Join(rep.Warnings, "\n"), "CSV bill has no rows for that provider") {
+				t.Errorf("provider-day gap not explained: %q", rep.Warnings)
+			}
+		})
 	}
 }

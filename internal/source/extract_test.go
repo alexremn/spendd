@@ -428,3 +428,14 @@ func TestExtractStats(t *testing.T) {
 		t.Errorf("stats = %+v, %d spans, %d links; want %+v, 2 spans, 4 links", b.Stats, len(b.Spans), len(b.Links), want)
 	}
 }
+
+func TestExtractStartTime(t *testing.T) {
+	const start = `"startTimeUnixNano":"1794304801000000000"` // 2026-11-10T10:00:01Z
+	withStart := extract(t, tracesRequest(nil, spanJSON(usageFields+","+start, oneUsage))).Spans[0]
+	if want := time.Date(2026, 11, 10, 10, 0, 1, 0, time.UTC); withStart.Start != want {
+		t.Errorf("Start = %v, want %v in UTC", withStart.Start, want)
+	}
+	if without := usageSpan(t, oneUsage); !without.Start.IsZero() {
+		t.Errorf("Start = %v, want zero when the span has no start time", without.Start)
+	}
+}

@@ -330,6 +330,14 @@ func TestMetricUsageCounterRestarts(t *testing.T) {
 			},
 			input: -1, decreases: 2,
 		},
+		{
+			name: "the same instant with different values is processed in value order",
+			points: []source.Point{
+				cumulative(1, sA, minute(1), 1000), cumulative(1, sA, minute(2), 2000),
+				cumulative(1, sA, minute(1), 500), cumulative(1, sA, minute(2), 900),
+			},
+			input: 500 + 500 + 900 + 1100, decreases: 1,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -356,13 +364,66 @@ func TestMetricUsageCounterRestarts(t *testing.T) {
 	}
 }
 
-func TestMetricUsageCumulativeRedeliveryWithAnotherValue(t *testing.T) {
-	got, c, _ := convert(t, []source.Point{cumulative(1, minute(-1), minute(0), 100), cumulative(1, minute(-1), minute(0), 120)})
-	if c.PointsCounted != 1 || c.DuplicatePoints != 1 {
-		t.Errorf("counting = %+v, want one counted and one duplicate", c)
+func TestMetricUsageBackwardsStart(t *testing.T) {
+	const phrase = "earlier start time after a later one"
+	s := minute(-1)
+	tests := []struct {
+		name   string
+		points []source.Point
+		input  int64
+		warned bool
+	}{
+		{
+			name: "a counter with an earlier start first seen after a later one ended",
+			points: []source.Point{
+				cumulative(1, s, minute(1), 100), cumulative(1, s, minute(2), 150),
+				cumulative(1, s.Add(-time.Second), minute(3), 200),
+			},
+			input: 150 + 200, warned: true,
+		},
+		{
+			name: "a restart: later start, observed later",
+			points: []source.Point{
+				cumulative(1, s, minute(1), 100), cumulative(1, s, minute(2), 150),
+				cumulative(1, minute(2).Add(30*time.Second), minute(3), 20),
+			},
+			input: 150 + 20,
+		},
+		{
+			name: "two replicas interleaved in one series",
+			points: []source.Point{
+				cumulative(1, s, minute(10), 100), cumulative(1, s.Add(time.Second), minute(11), 50),
+				cumulative(1, s, minute(20), 110), cumulative(1, s.Add(time.Second), minute(21), 55),
+			},
+			input: 110 + 55,
+		},
+		{
+			// The earliest start is first seen after the latest one ended; a long-lived
+			// counter with a start in between overlaps both.
+			name: "an earlier start after a later one, with a third counter between them",
+			points: []source.Point{
+				cumulative(1, s.Add(-2*time.Second), minute(30), 300),
+				cumulative(1, s.Add(-time.Second), minute(1), 10), cumulative(1, s.Add(-time.Second), minute(40), 20),
+				cumulative(1, s, minute(5), 100), cumulative(1, s, minute(10), 150),
+			},
+			input: 300 + 20 + 150, warned: true,
+		},
 	}
-	if len(got) != 1 || (got[0].tokens.Input != 100 && got[0].tokens.Input != 120) {
-		t.Errorf("records = %+v, want one of the two values", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, c, ws := convert(t, tt.points)
+			if c.PointsCounted != len(tt.points) || c.DuplicatePoints != 0 {
+				t.Errorf("counting = %+v, want every point counted", c)
+			}
+			if len(got) != 1 || got[0].tokens.Input != tt.input {
+				t.Errorf("records = %+v, want input %d", got, tt.input)
+			}
+			if tt.warned {
+				warningWith(t, ws, phrase)
+			} else {
+				noWarningWith(t, ws, phrase)
+			}
+		})
 	}
 }
 
@@ -605,15 +666,47 @@ func TestRunCrossCheck(t *testing.T) {
 		return withPoints(withHops(batch(span(1, 0, "chat", 1000, 100), of(span(3, 2, "chat", 1000, 100), svcB)), hop(2, 1)), points...)
 	}
 
+	// Spans from prod and staging, metrics from prod only: staging spans are not held
+	// against prod metrics.
+	staging := svcProd
+	staging.Environment = "staging"
+	twoDeployments := func(prodInput float64) *source.Batch {
+		return withPoints(batch(of(span(1, 0, "chat", 1000, 100), svcProd), of(span(2, 0, "chat", 5000, 500), staging)),
+			ignored(svcProd, source.KindInput, prodInput), ignored(svcProd, source.KindOutput, 100))
+	}
+	// manyDays has one metric record per day for 20 days, value tokens each.
+	manyDays := func(value float64) *source.Batch {
+		b := batch(span(1, 0, "chat", 1000, 100))
+		for d := 0; d < 20; d++ {
+			p := ignored(svcA, source.KindInput, value)
+			p.Time, p.Start, p.Series = p.Time.Add(time.Duration(d)*24*time.Hour), p.Start.Add(time.Duration(d)*24*time.Hour), hash16(p.Series, d)
+			b = withPoints(b, p)
+		}
+		return b
+	}
+
 	const mismatch, untraced = "spans report", "but no span does"
 	tests := []struct {
 		name      string
 		countFrom CountFrom
 		batch     *source.Batch
 		numbers   []int64 // numbers the mismatch warning names; nil for no mismatch warning
-		untraced  string  // model named by the untraced-model warning; "" for none
+		mentions  string  // text the mismatch warning must also contain
+		untraced  string  // provider/model list named by the untraced-model warning; "" for none
 		tokens    int64   // its token count
 	}{
+		{name: "spans of another deployment are not compared with these metrics", batch: twoDeployments(1000)},
+		{name: "a mismatch names only the deployment the metrics describe", batch: twoDeployments(3000), numbers: []int64{1000, 100, 3000, 100}},
+		{
+			name: "several untraced models are one warning with their sum, by base name, sorted",
+			batch: withPoints(batch(spanFor("acme", "", "cheap", 1_000_000)),
+				inModel(ignored(svcA, source.KindInput, 1_000_000), "acme", "cheap"),
+				inModel(ignored(svcA, source.KindInput, 10_000), "acme", "m2-20250101"),
+				inModel(ignored(svcA, source.KindInput, 40_000), "acme", "m1")),
+			untraced: "acme/m1, acme/m2 but", tokens: 50_000,
+		},
+		{name: "sums that do not fit int64 do not wrap", batch: manyDays(1e18), numbers: []int64{1000, 100}, mentions: "report 20000000000000000000 / 0"},
+		{name: "large sums", batch: manyDays(1e15), numbers: []int64{1000, 100, 20_000_000_000_000_000}},
 		{name: "equal totals", batch: spansAnd(ignored(svcA, source.KindInput, 1000), ignored(svcA, source.KindOutput, 100))},
 		{
 			name:    "metrics twice the spans",
@@ -639,7 +732,7 @@ func TestRunCrossCheck(t *testing.T) {
 			name: "a model in the metrics but in no span",
 			batch: withPoints(batch(spanFor("acme", "", "cheap", 1_000_000)),
 				inModel(ignored(svcA, source.KindInput, 1_000_000), "acme", "cheap"), inModel(ignored(svcA, source.KindInput, 40_000), "acme", "m1")),
-			untraced: "m1", tokens: 40_000,
+			untraced: "acme/m1 but", tokens: 40_000,
 		},
 		{
 			name:  "a span's dated snapshot traces the undated model",
@@ -656,7 +749,7 @@ func TestRunCrossCheck(t *testing.T) {
 		{
 			name:     "a model traced under another provider is untraced",
 			batch:    withPoints(batch(spanFor("openai", "", "m1", 1000)), inModel(ignored(svcA, source.KindInput, 1000), "acme", "m1")),
-			untraced: "m1", tokens: 1000,
+			untraced: "acme/m1 but", tokens: 1000,
 		},
 		{name: "a downstream gateway's metrics match its own spans", batch: gateway(ignored(svcB, source.KindInput, 1000), ignored(svcB, source.KindOutput, 100))},
 		{
@@ -665,32 +758,7 @@ func TestRunCrossCheck(t *testing.T) {
 			numbers: []int64{1000, 100, 2000, 200},
 		},
 	}
-	// Spans from prod and staging, metrics from prod only: staging spans are not held
-	// against prod metrics.
-	staging := svcProd
-	staging.Environment = "staging"
-	twoDeployments := func(prodInput float64) *source.Batch {
-		return withPoints(batch(of(span(1, 0, "chat", 1000, 100), svcProd), of(span(2, 0, "chat", 5000, 500), staging)),
-			ignored(svcProd, source.KindInput, prodInput), ignored(svcProd, source.KindOutput, 100))
-	}
-	tests = append(tests,
-		struct {
-			name      string
-			countFrom CountFrom
-			batch     *source.Batch
-			numbers   []int64
-			untraced  string
-			tokens    int64
-		}{name: "spans of another deployment are not compared with these metrics", batch: twoDeployments(1000)},
-		struct {
-			name      string
-			countFrom CountFrom
-			batch     *source.Batch
-			numbers   []int64
-			untraced  string
-			tokens    int64
-		}{name: "a mismatch names only the deployment the metrics describe", batch: twoDeployments(3000), numbers: []int64{1000, 100, 3000, 100}},
-	)
+	negative := regexp.MustCompile(`(^|\s)-\d`)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			res := run(t, tt.batch, Options{CountFrom: tt.countFrom})
@@ -698,8 +766,11 @@ func TestRunCrossCheck(t *testing.T) {
 				noWarningWith(t, res.Warnings, mismatch)
 			} else {
 				w := warningWith(t, res.Warnings, mismatch)
-				if !strings.Contains(w, "its metrics report") {
-					t.Errorf("warning %q does not contain %q", w, "its metrics report")
+				if !strings.Contains(w, "its metrics report") || negative.MatchString(w) {
+					t.Errorf("warning %q does not contain %q, or names a negative number", w, "its metrics report")
+				}
+				if !strings.Contains(w, tt.mentions) {
+					t.Errorf("warning %q does not contain %q", w, tt.mentions)
 				}
 				for _, n := range tt.numbers {
 					if !hasNumber(w, n) {
@@ -727,5 +798,21 @@ func TestRunCrossCheck(t *testing.T) {
 	}
 	if !res.End.Equal(day1) {
 		t.Errorf("window end = %v, want %v", res.End, day1)
+	}
+}
+
+func TestRunCrossCheckIsDeterministic(t *testing.T) {
+	// Float sums of these do not commute: 2^53 + 1 + 1 differs from 1 + 1 + 2^53.
+	model := func(m string, value float64) source.Point {
+		p := metricPoint(svcA, source.KindInput, value)
+		p.Provider, p.ResponseModel, p.Series = "acme", m, hash16(p.Series, m)
+		return p
+	}
+	b := withPoints(batch(span(1, 0, "chat", 1000, 100)), model("m1", 1<<53), model("m2", 1), model("m3", 1))
+	first := run(t, b, Options{}).Warnings
+	for n := 0; n < 50; n++ {
+		if again := run(t, b, Options{}).Warnings; !slices.Equal(again, first) {
+			t.Fatalf("warnings differ between runs:\n%q\n%q", first, again)
+		}
 	}
 }

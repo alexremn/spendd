@@ -2,6 +2,7 @@ package source
 
 import (
 	"math"
+	"time"
 	"unicode/utf8"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -56,6 +57,10 @@ func (b *Batch) addSpan(res Resource, emitter [16]byte, sp ptrace.Span) {
 		return
 	}
 
+	var start time.Time
+	if ts := sp.StartTimestamp(); ts != 0 {
+		start = ts.AsTime().UTC()
+	}
 	provider, legacyProvider := providerOf(attrs)
 	b.Spans = append(b.Spans, Span{
 		Link:          link,
@@ -66,6 +71,7 @@ func (b *Batch) addSpan(res Resource, emitter [16]byte, sp ptrace.Span) {
 		RequestModel:  str(attrs, keyRequestModel),
 		ResponseModel: str(attrs, keyResponseModel),
 		ResponseID:    str(attrs, keyResponseID),
+		Start:         start,
 		End:           end.AsTime().UTC(),
 		Tokens:        tokens,
 		Deprecated:    deprecated || legacyProvider,

@@ -264,6 +264,21 @@ func TestCountOnce(t *testing.T) {
 			count: Counting{UsageSpans: 1, SpansCounted: 1},
 		},
 		{
+			name:  "execute_tool with usage and nothing beneath it is counted",
+			batch: batch(span(1, 0, "invoke_agent", 300, 30), span(2, 1, "execute_tool", 300, 30)),
+			want:  map[string]int64{"a": 300},
+			count: Counting{UsageSpans: 2, SpansCounted: 1, AggregateSpans: 1},
+		},
+		{
+			name: "downstream spans are counted before response de-duplication",
+			batch: batch(
+				span(1, 0, "chat", 100, 10), of(withResponse(span(2, 1, "chat", 100, 10), "R"), svcB),
+				inTrace(span(1, 0, "chat", 100, 10), 2), of(withResponse(inTrace(span(2, 1, "chat", 100, 10), 2), "R"), svcB),
+			),
+			want:  map[string]int64{"a": 100},
+			count: Counting{UsageSpans: 4, SpansCounted: 1, WrapperSpans: 2, DownstreamSpans: 2, DuplicateResponses: 1},
+		},
+		{
 			name:  "retrieval over embeddings counts only the embeddings",
 			batch: batch(span(1, 0, "retrieval", 100, 0), span(2, 1, "embeddings", 100, 0)),
 			want:  map[string]int64{"a": 100},
@@ -279,28 +294,28 @@ func TestCountOnce(t *testing.T) {
 			count: Counting{UsageSpans: 4, SpansCounted: 3, AggregateSpans: 1},
 		},
 		{
-			name:  "caller wins over a gateway in another service",
-			batch: withHops(batch(span(1, 0, "chat", 100, 10), of(span(3, 2, "chat", 100, 10), svcB)), hop(2, 1)),
+			name:  "a gateway's span in another service is counted for the caller",
+			batch: withHops(batch(span(1, 0, "chat", 70, 10), of(span(3, 2, "chat", 100, 10), svcB)), hop(2, 1)),
 			want:  map[string]int64{"a": 100},
-			count: Counting{UsageSpans: 2, SpansCounted: 1, DownstreamSpans: 1},
+			count: Counting{UsageSpans: 2, SpansCounted: 1, WrapperSpans: 1, DownstreamSpans: 1},
 		},
 		{
-			name:  "agent over another service's calls is counted at the agent",
+			name:  "agent over another service's calls: the calls are counted for the agent's service",
 			batch: batch(span(1, 0, "invoke_agent", 300, 30), of(span(2, 1, "chat", 100, 10), svcB), of(span(3, 1, "chat", 200, 20), svcB)),
 			want:  map[string]int64{"a": 300},
-			count: Counting{UsageSpans: 3, SpansCounted: 1, DownstreamSpans: 2},
+			count: Counting{UsageSpans: 3, SpansCounted: 2, AggregateSpans: 1, DownstreamSpans: 2},
 		},
 		{
-			name:  "everything beneath another service's span is downstream",
-			batch: batch(span(1, 0, "chat", 100, 10), of(span(2, 1, "chat", 100, 10), svcB), of(span(3, 2, "chat", 100, 10), svcB)),
-			want:  map[string]int64{"a": 100},
-			count: Counting{UsageSpans: 3, SpansCounted: 1, DownstreamSpans: 2},
+			name:  "the innermost of several spans of another service is counted for the caller",
+			batch: batch(span(1, 0, "chat", 100, 10), of(span(2, 1, "chat", 100, 10), svcB), of(span(3, 2, "chat", 90, 10), svcB)),
+			want:  map[string]int64{"a": 90},
+			count: Counting{UsageSpans: 3, SpansCounted: 1, WrapperSpans: 2, DownstreamSpans: 1},
 		},
 		{
-			name:  "A over B over A: only the outer A span counts",
+			name:  "A over B over A: the inner A span is counted, not downstream",
 			batch: batch(span(1, 0, "chat", 100, 10), of(span(2, 1, "chat", 70, 10), svcB), span(3, 2, "chat", 50, 10)),
-			want:  map[string]int64{"a": 100},
-			count: Counting{UsageSpans: 3, SpansCounted: 1, DownstreamSpans: 2},
+			want:  map[string]int64{"a": 50},
+			count: Counting{UsageSpans: 3, SpansCounted: 1, WrapperSpans: 2},
 		},
 		{
 			name: "same response id reported by two spans keeps the earliest end",
@@ -372,10 +387,10 @@ func TestCountOnce(t *testing.T) {
 			count: Counting{UsageSpans: 2, SpansCounted: 1, WrapperSpans: 1},
 		},
 		{
-			name:  "cycle across services keeps the span above the cut",
+			name:  "cycle across services: the span below the cut is counted for the span above it",
 			batch: batch(span(1, 2, "chat", 100, 10), of(span(2, 1, "chat", 70, 10), svcB)),
-			want:  map[string]int64{"b": 70},
-			count: Counting{UsageSpans: 2, SpansCounted: 1, DownstreamSpans: 1},
+			want:  map[string]int64{"b": 100},
+			count: Counting{UsageSpans: 2, SpansCounted: 1, WrapperSpans: 1, DownstreamSpans: 1},
 		},
 	}
 	for _, tt := range tests {
@@ -425,39 +440,49 @@ func TestSelectionOwnAndServices(t *testing.T) {
 		return ids
 	}
 	tests := []struct {
-		name     string
-		batch    *source.Batch
-		counted  []byte
-		own      []byte
-		services []string
+		name       string
+		batch      *source.Batch
+		counted    []byte
+		attributed []string // service of each counted call, in span ID order
+		own        []byte
+		usage      []byte
+		services   []string
 	}{
 		{
-			name:     "a downstream gateway's own leaf is in its own view",
-			batch:    withHops(batch(span(1, 0, "chat", 100, 10), of(span(3, 2, "chat", 100, 10), svcB)), hop(2, 1)),
-			counted:  []byte{1},
-			own:      []byte{1, 3},
-			services: []string{"a", "b"},
+			name:       "a gateway's leaf is counted for the caller and is in the gateway's own view",
+			batch:      withHops(batch(span(1, 0, "chat", 100, 10), of(span(3, 2, "chat", 100, 10), svcB)), hop(2, 1)),
+			counted:    []byte{3},
+			attributed: []string{"a"},
+			own:        []byte{1, 3},
+			usage:      []byte{1, 3},
+			services:   []string{"a", "b"},
 		},
 		{
-			name:     "a wrapper is not in its service's own view",
-			batch:    batch(span(1, 0, "chat", 100, 10), span(2, 1, "chat", 100, 10)),
-			counted:  []byte{2},
-			own:      []byte{2},
-			services: []string{"a"},
+			name:       "a wrapper is not in its service's own view",
+			batch:      batch(span(1, 0, "chat", 100, 10), span(2, 1, "chat", 100, 10)),
+			counted:    []byte{2},
+			attributed: []string{"a"},
+			own:        []byte{2},
+			usage:      []byte{1, 2},
+			services:   []string{"a"},
 		},
 		{
-			name:     "A over B over A: the outer A span has A usage beneath it",
-			batch:    batch(span(1, 0, "chat", 100, 10), of(span(2, 1, "chat", 100, 10), svcB), span(3, 2, "chat", 100, 10)),
-			counted:  []byte{1},
-			own:      []byte{2, 3},
-			services: []string{"a", "b"},
+			name:       "A over B over A: the outer A span has A usage beneath it",
+			batch:      batch(span(1, 0, "chat", 100, 10), of(span(2, 1, "chat", 100, 10), svcB), span(3, 2, "chat", 100, 10)),
+			counted:    []byte{3},
+			attributed: []string{"a"},
+			own:        []byte{2, 3},
+			usage:      []byte{1, 2, 3},
+			services:   []string{"a", "b"},
 		},
 		{
-			name:     "fetch_response is in no view but marks its service",
-			batch:    batch(span(1, 0, "chat", 100, 10), of(span(2, 0, "fetch_response", 100, 10), svcC)),
-			counted:  []byte{1},
-			own:      []byte{1},
-			services: []string{"a", "c"},
+			name:       "fetch_response is in no view and does not mark its service",
+			batch:      batch(span(1, 0, "chat", 100, 10), of(span(2, 0, "fetch_response", 100, 10), svcC)),
+			counted:    []byte{1},
+			attributed: []string{"a"},
+			own:        []byte{1},
+			usage:      []byte{1},
+			services:   []string{"a"},
 		},
 		{
 			name: "a service whose only span is a duplicate response still reports on spans",
@@ -465,19 +490,32 @@ func TestSelectionOwnAndServices(t *testing.T) {
 				withResponse(span(1, 0, "chat", 100, 10), "r1"),
 				of(withResponse(inTrace(span(2, 0, "chat", 100, 10), 2), "r1"), svcB),
 			),
-			counted:  []byte{1},
-			own:      []byte{1, 2},
-			services: []string{"a", "b"},
+			counted:    []byte{1},
+			attributed: []string{"a"},
+			own:        []byte{1, 2},
+			usage:      []byte{1, 2},
+			services:   []string{"a", "b"},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sel := selectSpans(tt.batch, &Counting{}, newWarnings())
-			if got := spanIDs(sel.counted); !slices.Equal(got, tt.counted) {
-				t.Errorf("counted = %v, want %v", got, tt.counted)
+			calls := slices.Clone(sel.counted)
+			slices.SortFunc(calls, func(a, b call) int { return int(a.span.Span[0]) - int(b.span.Span[0]) })
+			var counted []byte
+			var attributed []string
+			for _, k := range calls {
+				counted = append(counted, k.span.Span[0])
+				attributed = append(attributed, k.res.ServiceName)
+			}
+			if !slices.Equal(counted, tt.counted) || !slices.Equal(attributed, tt.attributed) {
+				t.Errorf("counted = %v for %v, want %v for %v", counted, attributed, tt.counted, tt.attributed)
 			}
 			if got := spanIDs(sel.own); !slices.Equal(got, tt.own) {
 				t.Errorf("own = %v, want %v", got, tt.own)
+			}
+			if got := spanIDs(sel.usage); !slices.Equal(got, tt.usage) {
+				t.Errorf("usage = %v, want %v", got, tt.usage)
 			}
 			var services []string
 			for r := range sel.services {
@@ -494,10 +532,11 @@ func TestSelectionOwnAndServices(t *testing.T) {
 func TestShortfallWarning(t *testing.T) {
 	const phrase = "report more tokens than the calls counted beneath them"
 	tests := []struct {
-		name  string
-		batch *source.Batch
-		short int64 // spans falling short; 0 for no warning
-		gap   int64 // largest gap
+		name     string
+		batch    *source.Batch
+		short    int64    // spans falling short; 0 for no warning
+		gap      int64    // largest gap
+		counting Counting // when warned: SpansCounted, AggregateSpans and WrapperSpans
 	}{
 		{
 			name: "agent and wrapper reporting more than the calls beneath them",
@@ -506,6 +545,13 @@ func TestShortfallWarning(t *testing.T) {
 				inTrace(span(1, 0, "chat", 300, 0), 2), inTrace(span(2, 1, "chat", 250, 0), 2),
 			),
 			short: 2, gap: 200,
+			counting: Counting{SpansCounted: 3, AggregateSpans: 1, WrapperSpans: 1},
+		},
+		{
+			name:  "agent over another service's call that reports less",
+			batch: batch(span(1, 0, "invoke_agent", 400, 0), of(span(2, 1, "chat", 100, 0), svcB)),
+			short: 1, gap: 300,
+			counting: Counting{SpansCounted: 1, AggregateSpans: 1},
 		},
 		{
 			name:  "agent agreeing with its turns",
@@ -520,8 +566,8 @@ func TestShortfallWarning(t *testing.T) {
 			batch: batch(span(1, 0, "", 100, 10), span(2, 1, "", 100, 10), span(3, 2, "chat", 100, 10)),
 		},
 		{
-			name:  "agent over another service's calls is counted, not checked",
-			batch: batch(span(1, 0, "invoke_agent", 400, 0), of(span(2, 1, "chat", 100, 0), svcB)),
+			name:  "agent over another service's calls that agree",
+			batch: batch(span(1, 0, "invoke_agent", 400, 0), of(span(2, 1, "chat", 400, 0), svcB)),
 		},
 	}
 	for _, tt := range tests {
@@ -535,8 +581,203 @@ func TestShortfallWarning(t *testing.T) {
 			if !hasNumber(w, tt.short) || !hasNumber(w, tt.gap) {
 				t.Errorf("warning %q does not name %d spans and a gap of %d", w, tt.short, tt.gap)
 			}
-			if c := res.Counting; c.SpansCounted != 3 || c.AggregateSpans != 1 || c.WrapperSpans != 1 {
-				t.Errorf("counting changed by the warning: %+v", c)
+			c := res.Counting
+			if got := (Counting{SpansCounted: c.SpansCounted, AggregateSpans: c.AggregateSpans, WrapperSpans: c.WrapperSpans}); got != tt.counting {
+				t.Errorf("counting = %+v, want %+v", got, tt.counting)
+			}
+		})
+	}
+}
+
+// rowsBy sums row tokens by "service/provider/model/token type".
+func rowsBy(rows []Row) map[string]int64 {
+	m := map[string]int64{}
+	for _, r := range rows {
+		m[fmt.Sprintf("%s/%s/%s/%s", r.Service, r.Provider, r.Model, r.TokenType)] += r.Tokens
+	}
+	return m
+}
+
+func TestOutermostServiceGetsTheInnermostRecord(t *testing.T) {
+	const shortfall = "report more tokens than the calls counted beneath them"
+	call := func(n, parent byte, op string, r source.Resource, provider, model string, in, out int64) source.Span {
+		s := of(span(n, parent, op, in, out), r)
+		s.Provider, s.ResponseModel = provider, model
+		return s
+	}
+	gatewayFor := func(callerIn int64) *source.Batch {
+		return withHops(batch(
+			call(1, 0, "chat", svcA, "openai", "alias", callerIn, 100),
+			withResponse(call(3, 2, "chat", svcB, "anthropic", "real", 1000, 100), "R"),
+		), hop(2, 1))
+	}
+	tests := []struct {
+		name     string
+		batch    *source.Batch
+		want     map[string]int64
+		counting Counting // SpansCounted, AggregateSpans, WrapperSpans and DownstreamSpans
+		short    bool     // the shortfall warning is expected
+	}{
+		{
+			name:     "a gateway's record is counted for the calling app",
+			batch:    gatewayFor(1000),
+			want:     map[string]int64{"a/anthropic/real/input": 1000, "a/anthropic/real/output": 100},
+			counting: Counting{SpansCounted: 1, WrapperSpans: 1, DownstreamSpans: 1},
+		},
+		{
+			name:     "a caller reporting only output gets the gateway's full record",
+			batch:    gatewayFor(0),
+			want:     map[string]int64{"a/anthropic/real/input": 1000, "a/anthropic/real/output": 100},
+			counting: Counting{SpansCounted: 1, WrapperSpans: 1, DownstreamSpans: 1},
+		},
+		{
+			name: "an agent's own call and its gateway call are both counted for the agent",
+			batch: withHops(batch(
+				call(1, 0, "invoke_agent", svcA, "openai", "gpt-test", 2000, 200),
+				call(2, 1, "chat", svcA, "openai", "gpt-test", 1000, 100),
+				call(4, 3, "chat", svcB, "anthropic", "real", 1000, 100),
+			), hop(3, 1)),
+			want: map[string]int64{
+				"a/openai/gpt-test/input": 1000, "a/openai/gpt-test/output": 100,
+				"a/anthropic/real/input": 1000, "a/anthropic/real/output": 100,
+			},
+			counting: Counting{SpansCounted: 2, AggregateSpans: 1, DownstreamSpans: 1},
+		},
+		{
+			name: "A over B over A: the inner A call is counted, not downstream",
+			batch: batch(
+				call(1, 0, "chat", svcA, "openai", "gpt-test", 50, 5),
+				call(2, 1, "chat", svcB, "anthropic", "real", 50, 5),
+				call(3, 2, "chat", svcA, "openai", "gpt-test", 50, 5),
+			),
+			want:     map[string]int64{"a/openai/gpt-test/input": 50, "a/openai/gpt-test/output": 5},
+			counting: Counting{SpansCounted: 1, WrapperSpans: 2},
+		},
+		{
+			name: "a relay through two services is counted for the first with the last one's record",
+			batch: batch(
+				call(1, 0, "chat", svcA, "openai", "alias", 1000, 100),
+				call(2, 1, "chat", svcB, "anthropic", "relay", 1000, 100),
+				call(3, 2, "chat", svcC, "c-prov", "c-model", 1000, 100),
+			),
+			want:     map[string]int64{"a/c-prov/c-model/input": 1000, "a/c-prov/c-model/output": 100},
+			counting: Counting{SpansCounted: 1, WrapperSpans: 2, DownstreamSpans: 1},
+		},
+		{
+			name: "one gateway called by two apps in one trace",
+			batch: withHops(batch(
+				call(2, 1, "chat", svcA, "openai", "alias", 500, 50),
+				call(3, 2, "chat", svcB, "anthropic", "real", 1000, 100),
+				call(4, 1, "chat", svcC, "openai", "alias", 400, 40),
+				call(5, 4, "chat", svcB, "anthropic", "real", 700, 70),
+			), hop(1, 0)),
+			want: map[string]int64{
+				"a/anthropic/real/input": 1000, "a/anthropic/real/output": 100,
+				"c/anthropic/real/input": 700, "c/anthropic/real/output": 70,
+			},
+			counting: Counting{SpansCounted: 2, WrapperSpans: 2, DownstreamSpans: 2},
+		},
+		{
+			name: "a hosted agent over another service's call: only that call, and the gap is told",
+			batch: batch(
+				call(1, 0, "invoke_agent", svcA, "openai", "gpt-test", 1000, 100),
+				call(2, 1, "chat", svcB, "openai", "m2", 500, 50),
+			),
+			want:     map[string]int64{"a/openai/m2/input": 500, "a/openai/m2/output": 50},
+			counting: Counting{SpansCounted: 1, AggregateSpans: 1, DownstreamSpans: 1},
+			short:    true,
+		},
+		{
+			name:     "an uninstrumented caller leaves the call with the gateway",
+			batch:    withHops(batch(call(2, 1, "chat", svcB, "anthropic", "real", 1000, 100)), hop(1, 0)),
+			want:     map[string]int64{"b/anthropic/real/input": 1000, "b/anthropic/real/output": 100},
+			counting: Counting{SpansCounted: 1},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := run(t, tt.batch, Options{})
+			if got := rowsBy(res.Rows); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("rows = %v\nwant   %v", got, tt.want)
+			}
+			c := res.Counting
+			got := Counting{SpansCounted: c.SpansCounted, AggregateSpans: c.AggregateSpans, WrapperSpans: c.WrapperSpans, DownstreamSpans: c.DownstreamSpans}
+			if got != tt.counting {
+				t.Errorf("counting = %+v, want %+v", got, tt.counting)
+			}
+			if tt.short {
+				warningWith(t, res.Warnings, shortfall)
+			} else {
+				noWarningWith(t, res.Warnings, shortfall)
+			}
+		})
+	}
+}
+
+func TestResponseDedupAcrossTraces(t *testing.T) {
+	at := func(h, m, s int) time.Time { return time.Date(2026, 3, 1, h, m, s, 0, time.UTC) }
+	timed := func(s source.Span, start, end time.Time) source.Span { s.Start, s.End = start, end; return s }
+	// gateway is B's span for response R; app is A's span reporting the same response.
+	gateway := func(n, parent, trace byte, start, end time.Time) source.Span {
+		s := of(withResponse(inTrace(span(n, parent, "chat", 1000, 100), trace), "R"), svcB)
+		s.Provider, s.ResponseModel = "anthropic", "real"
+		return timed(s, start, end)
+	}
+	app := func(n, trace byte, start, end time.Time) source.Span {
+		s := of(withResponse(inTrace(span(n, 0, "chat", 999, 99), trace), "R"), svcA)
+		s.Provider, s.ResponseModel = "anthropic", "alias"
+		return timed(s, start, end)
+	}
+	forA := map[string]int64{"a/anthropic/real/input": 1000, "a/anthropic/real/output": 100}
+	forB := map[string]int64{"b/anthropic/real/input": 1000, "b/anthropic/real/output": 100}
+	tests := []struct {
+		name  string
+		batch *source.Batch
+		want  map[string]int64
+	}{
+		{
+			name: "a gateway reached through an app and directly is one call",
+			batch: batch(
+				of(span(1, 0, "chat", 1000, 100), svcA),
+				gateway(2, 1, 1, time.Time{}, at(10, 0, 2)),
+				gateway(3, 0, 2, time.Time{}, at(10, 0, 5)),
+			),
+			want: forA,
+		},
+		{
+			name:  "an app span in another trace that encloses the gateway's takes the call",
+			batch: batch(gateway(1, 0, 1, at(10, 0, 1), at(10, 0, 2)), app(1, 2, at(10, 0, 0), at(10, 0, 3))),
+			want:  forA,
+		},
+		{
+			name:  "an app span starting at the same instant encloses it too",
+			batch: batch(gateway(1, 0, 1, at(10, 0, 1), at(10, 0, 2)), app(1, 2, at(10, 0, 1), at(10, 0, 3))),
+			want:  forA,
+		},
+		{
+			name:  "a span of another service that starts later does not take the call",
+			batch: batch(gateway(1, 0, 1, at(10, 0, 1), at(10, 0, 2)), app(1, 2, at(10, 0, 1).Add(48*time.Hour), at(10, 0, 3).Add(48*time.Hour))),
+			want:  forB,
+		},
+		{
+			name:  "no start on the kept span keeps the attribution",
+			batch: batch(gateway(1, 0, 1, time.Time{}, at(10, 0, 2)), app(1, 2, at(10, 0, 0), at(10, 0, 3))),
+			want:  forB,
+		},
+		{
+			name:  "no start on the duplicate keeps the attribution",
+			batch: batch(gateway(1, 0, 1, at(10, 0, 1), at(10, 0, 2)), app(1, 2, time.Time{}, at(10, 0, 3))),
+			want:  forB,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := run(t, tt.batch, Options{})
+			if got := rowsBy(res.Rows); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("rows = %v\nwant   %v", got, tt.want)
+			}
+			if c := res.Counting; c.SpansCounted != 1 || c.DuplicateResponses != 1 {
+				t.Errorf("counting = %+v, want one call and one duplicate response", c)
 			}
 		})
 	}
@@ -600,9 +841,28 @@ func TestBillableSplit(t *testing.T) {
 			exclusive: 1, reporters: "a",
 		},
 		{
-			name:      "cache writes are judged against input once cache reads are known to be excluded",
+			name:      "an emitter proven to exclude cache reads also excludes cache writes",
 			spans:     []source.Span{tok(1, source.Tokens{Input: 100, CacheRead: 900, CacheWrite: 50})},
-			want:      map[pricing.TokenType]int64{pricing.Input: 50, pricing.CacheRead: 900, pricing.CacheWrite: 50},
+			want:      map[pricing.TokenType]int64{pricing.Input: 100, pricing.CacheRead: 900, pricing.CacheWrite: 50},
+			exclusive: 1, reporters: "a",
+		},
+		{
+			name: "cache-read evidence on one record excludes cache writes on another",
+			spans: []source.Span{
+				tok(1, source.Tokens{Input: 100, CacheRead: 900}),
+				tok(2, source.Tokens{Input: 5000, CacheWrite: 2000}),
+			},
+			want:      map[pricing.TokenType]int64{pricing.Input: 5100, pricing.CacheRead: 900, pricing.CacheWrite: 2000},
+			exclusive: 2, reporters: "a",
+		},
+		{
+			name: "a span that is not counted is still evidence for its emitter",
+			spans: []source.Span{
+				emitted(tok(1, source.Tokens{Input: 100, CacheRead: 900}), 1),
+				emitted(func() source.Span { s := tok(2, source.Tokens{Input: 100}); s.Parent = id(1); return s }(), 2),
+				emitted(tok(3, source.Tokens{Input: 5000, CacheRead: 300}), 1),
+			},
+			want:      map[pricing.TokenType]int64{pricing.Input: 100 + 5000, pricing.CacheRead: 300},
 			exclusive: 1, reporters: "a",
 		},
 		{
@@ -879,11 +1139,19 @@ func TestRunSelectsSignal(t *testing.T) {
 			counting: Counting{SpansCounted: 1, PointsNotSelected: 1},
 		},
 		{
-			name:      "auto: a service with only fetch_response spans keeps its metrics skipped",
+			name:      "auto: a service with only fetch_response spans is counted from metrics",
 			countFrom: CountAuto,
 			batch:     withPoints(batch(of(span(1, 0, "fetch_response", 100, 10), svcB)), metricPoint(svcB, source.KindInput, 500)),
-			want:      map[string]int64{},
-			counting:  Counting{PointsNotSelected: 1},
+			want:      map[string]int64{"b/metrics/input": 500},
+			counting:  Counting{PointsCounted: 1},
+		},
+		{
+			name:      "auto: a worker with a chat span without usage and a fetch_response with usage is counted from metrics",
+			countFrom: CountAuto,
+			batch: withPoints(withHops(batch(of(span(2, 1, "fetch_response", 1000, 100), worker)), hop(1, 0)),
+				metricPoint(worker, source.KindInput, 1000), metricPoint(worker, source.KindOutput, 100)),
+			want:     map[string]int64{"checkout-worker/metrics/input": 1000, "checkout-worker/metrics/output": 100},
+			counting: Counting{PointsCounted: 2},
 		},
 	}
 	for _, tt := range tests {
@@ -901,6 +1169,62 @@ func TestRunSelectsSignal(t *testing.T) {
 				t.Errorf("points do not add up: %+v", c)
 			}
 		})
+	}
+}
+
+func TestLenientCoverageWarning(t *testing.T) {
+	const phrase = "were taken to describe the same service as its spans"
+	checkout := source.Resource{ServiceName: "checkout"}
+	staging := source.Resource{ServiceName: "checkout", Environment: "staging"}
+	prod := source.Resource{ServiceName: "checkout", Environment: "prod"}
+	chat := func(r source.Resource) *source.Batch { return batch(of(span(1, 0, "chat", 100, 10), r)) }
+	tests := []struct {
+		name      string
+		countFrom CountFrom
+		batch     *source.Batch
+		skipped   bool
+		warned    bool
+	}{
+		{"auto: matched through a missing environment", CountAuto, withPoints(chat(staging), metricPoint(checkout, source.KindInput, 500)), true, true},
+		{"auto: exact match", CountAuto, withPoints(chat(prod), metricPoint(prod, source.KindInput, 500)), true, false},
+		{"spans mode", CountSpans, withPoints(chat(staging), metricPoint(checkout, source.KindInput, 500)), true, false},
+		{"metrics mode", CountMetrics, withPoints(chat(staging), metricPoint(checkout, source.KindInput, 500)), false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := run(t, tt.batch, Options{CountFrom: tt.countFrom})
+			if skipped := res.Counting.PointsNotSelected == 1; skipped != tt.skipped {
+				t.Errorf("metrics skipped = %t, want %t (counting %+v)", skipped, tt.skipped, res.Counting)
+			}
+			if !tt.warned {
+				noWarningWith(t, res.Warnings, phrase)
+				return
+			}
+			if w := warningWith(t, res.Warnings, phrase); !strings.Contains(w, "environment=staging") || !strings.Contains(w, `"checkout"`) {
+				t.Errorf("warning %q does not name the service and the spans' environment", w)
+			}
+		})
+	}
+}
+
+func TestConventionsFromSpansApplyToMetrics(t *testing.T) {
+	e, f := [16]byte{0xe}, [16]byte{0xf}
+	s := span(1, 0, "chat", 100, 0)
+	s.Emitter, s.Tokens.CacheRead = e, 900
+	from := func(p source.Point, emitter [16]byte) source.Point {
+		p.Emitter, p.Series = emitter, hash16(p.Series, emitter)
+		return p
+	}
+	res := run(t, withPoints(batch(s),
+		from(metricPoint(svcB, source.KindInput, 1000), e), from(metricPoint(svcB, source.KindCacheRead, 300), e),
+		from(metricPoint(svcB, source.KindInput, 1000), f), from(metricPoint(svcB, source.KindCacheRead, 300), f),
+	), Options{CountFrom: CountMetrics})
+	want := map[pricing.TokenType]int64{pricing.Input: 1000 + 700, pricing.CacheRead: 600}
+	if got := tokensByType(res.Rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("tokens = %v, want %v (emitter e's metrics not reduced, f's reduced)", got, want)
+	}
+	if res.Counting.SpansNotSelected != 1 || res.Counting.SpansCounted != 0 {
+		t.Errorf("counting = %+v, want the span not selected", res.Counting)
 	}
 }
 

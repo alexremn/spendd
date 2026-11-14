@@ -60,6 +60,7 @@ type Span struct {
 	RequestModel  string
 	ResponseModel string
 	ResponseID    string
+	Start         time.Time // zero when the span has no start time
 	End           time.Time
 	Tokens        Tokens
 	Deprecated    bool // at least one deprecated attribute name was used

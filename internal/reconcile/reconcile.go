@@ -68,8 +68,8 @@ type Report struct {
 
 type key struct{ day, provider, model string }
 
-// Run joins telemetry cost with billed cost by day, provider and model. Telemetry for a
-// provider or day the export does not cover is left out and reported as out of scope.
+// Run joins telemetry cost with billed cost by day, provider and model. Telemetry on a
+// provider-day the export does not cover is left out and reported as out of scope.
 // Neither input is modified.
 func Run(res *analyze.Result, exp *Export) *Report {
 	rep := &Report{
@@ -84,16 +84,20 @@ func Run(res *analyze.Result, exp *Export) *Report {
 		OutOfScope:        new(big.Rat),
 		PriceTableVersion: res.PriceTableVersion,
 	}
-	// Scope comes from the export, not its lines: a day without any cost still covers the
-	// provider, so its telemetry shows as not billed rather than out of scope.
 	providers := map[string]bool{}
 	for _, p := range exp.Providers {
 		providers[normalize(p)] = true
 	}
 	rep.Providers = slices.Sorted(maps.Keys(providers))
+	// Scope comes from the export, not its lines: a covered provider-day without any cost
+	// still makes its telemetry not billed rather than out of scope.
+	covered := map[ProviderDay]bool{}
+	for _, pd := range exp.Covered {
+		covered[ProviderDay{normalize(pd.Provider), pd.Day}] = true
+	}
 	keys := map[key]*Row{}
 	rep.bill(exp.Lines, keys)
-	dayGap := rep.attribute(res.Rows, keys, providers)
+	dayGap := rep.attribute(res.Rows, keys, covered, providers)
 	rep.compare(keys)
 	rep.warn(exp.Incomplete, dayGap, res.Warnings)
 	return rep
@@ -126,15 +130,11 @@ func (rep *Report) bill(lines []Line, keys map[key]*Row) {
 }
 
 // attribute adds the telemetry side for in-scope rows. It reports whether telemetry of a
-// covered provider fell on a day the export does not cover.
-func (rep *Report) attribute(rows []analyze.Row, keys map[key]*Row, providers map[string]bool) (dayGap bool) {
-	days := map[string]bool{}
-	for _, d := range rep.Days {
-		days[d] = true
-	}
+// billed provider fell on a day the export does not cover for that provider.
+func (rep *Report) attribute(rows []analyze.Row, keys map[key]*Row, covered map[ProviderDay]bool, providers map[string]bool) (dayGap bool) {
 	for _, r := range rows {
 		p := normalize(r.Provider)
-		if !providers[p] || !days[r.Day] {
+		if !covered[ProviderDay{p, r.Day}] {
 			dayGap = dayGap || providers[p]
 			if r.Cost != nil {
 				rep.OutOfScope.Add(rep.OutOfScope, r.Cost)
@@ -231,7 +231,7 @@ func (rep *Report) warn(incomplete, dayGap bool, analysis []string) {
 		w = append(w, fmt.Sprintf("$%s of priced telemetry cost is for providers or days the billing export does not cover; it was not reconciled", pricing.Decimal(rep.OutOfScope)))
 	}
 	if dayGap && rep.Format == FormatCSV {
-		w = append(w, "telemetry of a billed provider falls on days the CSV bill has no rows for: a CSV covers only the days it lists; a row with an empty model and cost_usd 0 covers a day without cost")
+		w = append(w, "telemetry of a billed provider falls on days the CSV bill has no rows for that provider: a CSV covers only the provider-days it lists; a row with an empty model and cost_usd 0 covers a day without cost")
 	}
 	if rep.UnpricedTokens > 0 {
 		w = append(w, fmt.Sprintf("%d in-scope telemetry tokens have no price, so attributed cost is understated; add the models with --prices", rep.UnpricedTokens))

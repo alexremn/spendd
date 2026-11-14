@@ -330,6 +330,14 @@ func TestFixtureExpectations(t *testing.T) {
 			warning:  "UNPRICED (unknown)/(unknown): 600 tokens", unpricedModels: []string{"(unknown)"},
 		},
 		{
+			// Two apps behind a shared gateway: the gateway's records, charged to the apps.
+			name: "gateway", args: []string{fixturePath("gateway")}, tokens: 18_000, cost: "0.06",
+			counting: map[string]int{
+				"spans_counted": 2, "wrapper_spans": 1, "downstream_spans": 1, "duplicate_responses": 1,
+				"points_counted": 0, "points_not_selected": 2,
+			},
+		},
+		{
 			name: "content_canary", args: []string{fixturePath("content_canary")}, tokens: 3_500, cost: "0.0037",
 			counting: map[string]int{"spans_seen": 5, "spans_counted": 2, "log_payloads": 1},
 		},
@@ -385,5 +393,32 @@ func TestOldAndNewNamesCostTheSame(t *testing.T) {
 		got, _ := json.MarshalIndent(deprecated, "", "  ")
 		want, _ := json.MarshalIndent(current, "", "  ")
 		t.Errorf("old names analyse differently from new names\nold:\n%s\nnew:\n%s", got, want)
+	}
+}
+
+// TestGatewayCallsAreChargedToTheCaller: the row carries the gateway's provider and model
+// and the calling application's service.
+func TestGatewayCallsAreChargedToTheCaller(t *testing.T) {
+	var a struct {
+		Rows []struct {
+			Service  string `json:"service"`
+			Provider string `json:"provider"`
+			Model    string `json:"model"`
+			Tokens   int64  `json:"tokens"`
+			Signal   string `json:"signal"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal([]byte(analyzeOK(t, "--format", "json", fixturePath("gateway"))), &a); err != nil {
+		t.Fatal(err)
+	}
+	charged := map[string]int64{}
+	for _, r := range a.Rows {
+		if r.Provider != "anthropic" || r.Model != "claude-sonnet-5-5" || r.Signal != "spans" {
+			t.Errorf("row %+v: want the gateway's provider and model, counted from spans", r)
+		}
+		charged[r.Service] += r.Tokens
+	}
+	if len(charged) != 2 || charged["checkout-api"] != 12_000 || charged["search-api"] != 6_000 {
+		t.Errorf("charged = %v, want checkout-api 12000 and search-api 6000 and nothing for the gateway", charged)
 	}
 }
