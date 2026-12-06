@@ -24,20 +24,24 @@ spendd is a stateless CLI: OTLP in, cost statement out. No server, no database, 
 | `internal/attribution` | `teams.yaml` → team for a resource | — |
 | `internal/reconcile` | parse a billing export; diff against a `Result` by model and day | analyze, pricing |
 | `internal/output` | table, versioned JSON, FOCUS-style CSV | analyze, reconcile |
-| `internal/config` | strict YAML loading for user files | — |
+| `internal/config` | loading user files; errors carry line numbers, never file content | attribution, pricing |
+| `internal/glob`, `internal/strictyaml` | `teams.yaml` patterns; strict YAML (no aliases, one document) | — |
 | `internal/gpu` | interface only (no collector yet) | — |
 
 Library-first: every package is usable without the CLI. The layout follows the fallback in the
-brief, because `cardinalityd` did not exist yet when it was chosen. `internal/attribution` is
-cardinalityd's package, copied and not imported: `attribution.go` and `pattern.go` and their tests
-are unchanged copies, and `team.go` holds what only spendd needs.
+brief, because `cardinalityd` did not exist yet when it was chosen. `internal/attribution`,
+`internal/glob` and `internal/strictyaml` are cardinalityd's packages at commit `b3171ff`, copied
+and not imported. `glob` and `strictyaml` are unchanged; `attribution.go` differs only where it
+used cardinalityd-only packages, and `team.go` lists those differences and holds what only spendd
+needs.
 
 ## Privacy invariant
 
 **Prompt and completion content is never copied, logged or written.** `source` extracts only the
 keys listed in `source/keys.go` from each span or data point; every other span attribute, span
-events and links are dropped with the decoded payload. Log payloads are discarded without being
-decoded, on both the file and the HTTP path. Decoder errors are replaced by fixed messages because
+events and links are dropped with the decoded payload. Log payloads are discarded without any of
+their values being decoded or copied: the HTTP path does not parse them, and the file path only
+checks their JSON syntax while skipping them. Decoder errors are replaced by fixed messages because
 they can quote payload bytes. A canary test feeds content-bearing fields through every output
 format and asserts the canary string never appears.
 
@@ -51,14 +55,24 @@ Telemetry, config and billing files are untrusted, and so is every peer of the H
 
 - **Receiver** (`--source otlp-http`): a bounded capture, loopback by default, unauthenticated
   and plaintext by design — it says so when bound elsewhere. 4 MiB per request on the wire,
-  16 MiB decoded, two requests decoded at a time (the rest wait), 5 million records per capture.
-  On a loopback listener the `Host` header must be local (DNS rebinding). Refused requests are
-  counted and surface as an `INCOMPLETE` warning in the result.
+  16 MiB decoded. A body is read as sent before it waits for one of two decode slots, so a
+  stalled sender cannot hold a slot; at most 16 bodies are read at once (about 90 MiB),
+  whatever the number of connections. 1 million records per capture (at most about 2.3 GB held); a
+  request that would exceed it is refused whole. `Content-Encoding` `gzip`, `x-gzip` and
+  `identity` are accepted in any case. On a loopback listener the `Host` header must be local
+  (DNS rebinding). Refused trace and metric requests — capture full, too large, unsupported type
+  or encoding, malformed, unreadable, or abandoned while waiting — are counted and surface as an
+  `INCOMPLETE` warning in the result.
+- **Files** (`--source otlp-file`): each request is limited to 16 MiB decoded, gzip included, so a
+  small compressed file cannot inflate without bound. A request cut off at the end of a file is
+  skipped with an `INCOMPLETE` warning; malformed JSON anywhere else is an error. Files without
+  any request are skipped with a warning; it is an error when no file holds one.
 - **Values**: token counts are bounded per record and sums are overflow-checked; strings are
   clipped to 256 bytes; YAML is decoded strictly (unknown fields are errors).
 - **Output**: control, bidi and other format characters are replaced before anything reaches a
   terminal; CSV cells that a spreadsheet could read as a formula are quoted; error messages are
-  cleaned the same way and never contain input bytes.
+  cleaned the same way. Errors never quote telemetry; errors about `teams.yaml` and price files
+  carry only fixed text and line numbers; billing errors quote at most 40 bytes of a value, escaped.
 - `make fuzz` exercises the decoders; `make vuln` runs govulncheck.
 
 ## Semantic conventions
@@ -66,7 +80,7 @@ Telemetry, config and billing files are untrusted, and so is every peer of the H
 Pinned: `open-telemetry/semantic-conventions-genai` @ `e6658f14c9d9ea0760825f029cb82e7673f48fab`
 (`https://opentelemetry.io/schemas/gen-ai-dev/1.42.0-dev`, Development). The pin is recorded in
 every JSON output and in `spendd version`. Upstream has not tagged a release yet; bump the pin in
-`source/semconv.go` when it does.
+`internal/source/types.go` when it does.
 
 | Meaning | Current name | Deprecated names also accepted |
 |---|---|---|
@@ -103,7 +117,9 @@ One call is often described by several spans: an agent span that sums its turns,
 around an SDK span, an application span around a gateway's span. Two questions are answered
 separately — *which span is the record* and *who is charged*:
 
-1. **Re-delivery.** Same `(trace_id, span_id)` again → kept once. Spans without a span ID are invalid.
+1. **Re-delivery.** Same `(trace_id, span_id)` again → kept once. Copies that disagree keep the one
+   reporting the most tokens (ties broken by every other field), whatever the input order, with a
+   warning. Spans without a span ID are invalid.
 2. **`fetch_response`** is never counted: retrieving an earlier response is not a billing event.
 3. **Ancestry** follows the parent links of *all* spans, so an HTTP span between a framework span
    and an SDK span does not hide the relationship. Malformed cycles are cut deterministically.
@@ -137,18 +153,27 @@ What these rules cannot know, and say instead:
 **Metrics**
 
 - A series is one metric + resource + scope + attribute set (two pods are two series).
-- Re-delivered points (same series, start, time and value) are dropped. Delta points are summed.
+- Re-delivered points (same series, start, time and value) are dropped, with a warning: if
+  several processes share a series, those were their own usage and totals are undercounted.
+  Delta points are summed.
 - Cumulative points: a series is one counter *per start time*, differenced against its own
   previous value. A restart, or two processes that cannot be told apart by their attributes, are
   then separate counters. A value that goes down without a new start time is counted as a
   restart, with a warning: if processes share a series, totals are inflated. A counter with an
   earlier start time appearing after a later one has ended is warned about too.
+- Several values at one instant are processes sharing a counter: each value continues the value
+  of the same rank (smallest to largest) at the counter's previous instant, and one without a
+  counterpart counts in full; a warning says so. This is exact while the same processes report
+  at every instant. When their number changes (a missed export, a process that stops or starts)
+  totals are inflated, and a second warning counts those changes. Counters without a start time are warned about:
+  a restart is then noticed only when the value goes down.
 - The first observed value of a counter is counted in full on its day; if the counter started on
   an earlier day (or reports no start) that value may include older usage, and a warning says so.
-- A point is booked on the UTC day just before its timestamp (midnight belongs to the day that ended).
-- Old and new metric generations are never added together: per service, provider and class
-  (inference, embeddings), deprecated `gen_ai.client.token.usage` points are ignored when
-  current-generation points exist.
+- A point or span is booked on the UTC day just before its timestamp or end time (midnight
+  belongs to the day that ended).
+- Old and new metric generations are never added together: per service, provider, class
+  (inference, embeddings) and token kind, deprecated `gen_ai.client.token.usage` points are
+  ignored where current-generation points report the same kind.
 - Metrics cannot be de-duplicated the way spans can: if two instrumentation scopes both emit
   token metrics for the same call, both are counted. A warning names the scopes when one service
   reports the same model from more than one.
@@ -205,11 +230,15 @@ dropped as invalid. Sums are overflow-checked. Strings kept from telemetry are c
 
 ## Pricing
 
-`pricing/prices.yaml` is embedded and versioned (`version`, `verified_on`, `source` per entry).
-`--prices` layers a user table on top (same `provider` + `model` + `effective_from` replaces).
+`pricing/prices.yaml` is embedded and versioned: `version` and `verified_on` for the table, `source` per entry.
+`--prices` layers a user table on top: an undated user entry replaces every embedded entry of that
+provider and model; a dated one replaces the embedded entry with the same `effective_from`. A
+table needs at least one model and a non-blank version; rates above 10,000 USD per 1M tokens,
+YAML aliases and a second YAML document are refused.
 
 - Lookup key: `(provider, model, day)`. Model = `gen_ai.response.model`, else `gen_ai.request.model`.
-  Exact match first, then the model with a trailing date snapshot removed (`-20250929`, `-2025-08-07`).
+  Exact match first, then the model with a trailing date snapshot removed (`-20250929`,
+  `-2025-08-07`, Vertex `@20250929`; only dates from 2000 on).
 - Among matching entries the latest `effective_from` ≤ day wins. No `effective_from` = always.
 - A model found only through its undated name is priced, with a warning naming the entry used:
   older snapshots sometimes cost more.
@@ -217,7 +246,8 @@ dropped as invalid. Sums are overflow-checked. Strings kept from telemetry are c
   (providers bill reasoning as output).
 - Unknown model or missing rate → loud warning, row has `cost_usd: null` and `unpriced: true`. Never zero.
 - Money is `math/big.Rat`: `tokens × USD-per-1M ÷ 1e6`, exact, order-independent, rendered as an
-  exact decimal string at whatever precision it needs.
+  exact decimal string at whatever precision it needs; a fraction that does not terminate (a
+  unit price, a ratio) is rounded to 18 places.
 
 Known simplifications (in `prices.yaml` header): cache writes are priced at the shortest TTL,
 long-context tiers and batch/priority tiers are not modelled. Reconciliation is what exposes them.
@@ -251,7 +281,8 @@ never matches, not even `*`.
   sums. A rule may therefore name the same owner as `default` without its cost becoming
   unassigned. A rule whose owner is `(unassigned)` leaves what it matches unassigned. The flag is
   `unassigned` on JSON rows and `x_Unassigned` in the CSV.
-- The file is limited to 1 MiB and 10,000 rules, and YAML aliases are refused.
+- The file is limited to 1 MiB and 10,000 rules; YAML aliases, a second YAML document and owner
+  names over 1,024 bytes are refused.
 
 Three different words, three different things:
 
@@ -269,7 +300,8 @@ more pages concatenated) or a normalised CSV (`date,provider,model,cost_usd[,tok
   reported as a separate "not token-attributable" line.
 - Scope: the provider-days the export covers. The cost report covers `anthropic` on every daily
   bucket, also empty ones; a CSV covers exactly the provider and date pairs that have a row (a
-  row with an empty model and cost 0 marks one as covered). Telemetry outside the scope is
+  row with an empty model and cost 0 marks one as covered). A UTF-8 BOM is stripped before the
+  format is detected. CSV rows identical to an earlier row are summed, with a warning. Telemetry outside the scope is
   totalled as "out of scope", not reconciled.
 - Join key: `(day UTC, provider, model)`, compared case-insensitively and otherwise exactly: a
   dated snapshot in telemetry does not join an undated model in the bill, it shows up as a
@@ -278,11 +310,15 @@ more pages concatenated) or a normalised CSV (`date,provider,model,cost_usd[,tok
   `unattributed = billed − attributed`, signed. Negative means telemetry claims more than was
   billed (a credit or discounted tier, duplicate telemetry, or a stale price).
 - Totals do not net: **unattributed** is the sum of the positive gaps, **over-attributed** the sum
-  of the negative ones, and coverage is the share of the bill telemetry explains (never above 100%).
-- Status per row: `matched` (within 1% of billed), `under_attributed`, `over_attributed`,
-  `no_telemetry`, `unpriced` (billed, telemetry seen, none of it priced), `not_billed`,
-  `credit` (net billed amount is negative). Credits are totalled separately and kept out of
-  billed, attributed and both gap totals, so a refund cannot lower coverage.
+  of the negative ones, and coverage is the share of the bill telemetry explains (the headline
+  never exceeds 100%; one row's can, when that row is over-attributed).
+- Status per row: `matched` (within 1% of billed), `partially_unpriced` (within 1%, but some of
+  its tokens have no price), `under_attributed`, `over_attributed`, `no_telemetry`, `unpriced`
+  (billed, telemetry seen, none of it priced), `not_billed`, `credit` (net billed amount is
+  negative). A key without telemetry whose bill lines all cost zero gets no row; lines that net
+  to zero keep theirs. Credits are totalled
+  separately and kept out of billed, attributed and both gap totals, so a refund cannot lower
+  coverage; telemetry on a credit row is totalled as `credit_attributed_usd`, with a warning.
 - An export whose last page says `has_more: true` is reconciled as far as it goes, with a warning.
 - Analysis warnings are carried into the report: a sampling mismatch or dropped spans are usually
   the explanation for a gap.
@@ -292,9 +328,12 @@ more pages concatenated) or a normalised CSV (`date,provider,model,cost_usd[,tok
 - **table** — for humans; `--group-by` chooses dimensions.
 - **json** — `schema_version: spendd/v1alpha1`, always full granularity, deterministic (no timestamps
   of generation, sorted rows), carries the semconv pin, price table version and counting statistics.
+  While the version is `v1alpha1`, fields may be added in any release; renaming or removing a
+  field, or changing its meaning, needs a new `schema_version`.
 - **focus-csv** — FOCUS **v1.4**-style. Only columns that exist in 1.4; everything token-specific is
   an `x_` column. It is *not* a conformant FOCUS dataset: costs are list-price estimates
-  (`ListCost`), not billed amounts.
+  (`ListCost`), not billed amounts, and the columns FOCUS requires of billing data (`BilledCost`,
+  `EffectiveCost`, `BillingAccountId`, `BillingPeriodStart`, …) are absent. Warnings go to stderr.
 
 ## GPUs (interface only)
 

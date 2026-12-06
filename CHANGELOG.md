@@ -1,0 +1,56 @@
+# Changelog
+
+All notable changes to this project are documented here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- `spendd analyze`: cost by team, service, model and token type from OpenTelemetry GenAI
+  spans and metrics, read from Collector file-exporter output (gzip and stdin work) or a
+  bounded OTLP/HTTP capture; `table`, `json` (`spendd/v1alpha1`) and FOCUS-style `focus-csv`
+  output.
+- `spendd reconcile`: telemetry cost against the provider bill (Anthropic cost report, or a
+  `date,provider,model,cost_usd` CSV), with the unattributed gap per model and day.
+- Tokens counted once: re-delivered spans, wrapper spans, duplicate response IDs and
+  span-versus-metric overlap are excluded and every exclusion is reported; what cannot be fixed
+  (sampling, backwards counters, refused requests) is a warning with the numbers.
+- Team attribution from a `teams.yaml` in cardinalityd's format; an embedded, dated price
+  table that `--prices` can override or extend; cache-read, cache-write and reasoning tokens
+  priced as their own types.
+- Prompt and completion content is never stored or printed: only an allowlist of attributes
+  is kept from each span or data point.
+- `spendd version` prints the pinned GenAI semantic conventions, price table and FOCUS version.
+- Release archives for Linux, macOS and Windows with `checksums.txt`, and a multi-arch
+  container image at `ghcr.io/alexremn/spendd`.
+
+### Fixed
+
+Found by the pre-release audit of 2026-12-06.
+
+- `focus-csv` no longer drops warnings: they go to stderr as `spendd: warning: …`.
+- Deprecated `gen_ai.client.token.usage` points are ignored only for the token kinds that
+  current-generation metrics report, instead of for every kind.
+- Re-delivered span copies that disagree give the same result in any input order; identical
+  metric points dropped as re-deliveries, several cumulative values at one instant and counters
+  without a start time are warned about; several values at one instant are no longer collapsed.
+- A span ending exactly at midnight is booked on the day that ended, as metric points are.
+- Reconcile: telemetry on credit rows is totalled (`credit_attributed_usd`); identical CSV rows
+  are warned about; a row with unpriced tokens is never `matched` (new `partially_unpriced`);
+  zero-cost bill lines without telemetry get no row; a BOM before a JSON cost report is accepted.
+- File input limits each request to 16 MiB decoded (a small gzip file could use gigabytes), skips
+  a request cut off at the end of a file and empty files with a warning.
+- The OTLP/HTTP receiver reads a body (at most 16 at once) before it waits for a decode slot,
+  counts every refused request, accepts `Content-Encoding` in any case and `x-gzip`, and holds at
+  most 1 million records.
+- `--prices` refuses YAML aliases, a second document, an empty table and absurd rates; an undated
+  entry replaces every embedded entry of its model; only real dates are stripped from model names.
+- Errors about `teams.yaml` and price files no longer quote file content.
+- Flags may follow FILE arguments; `--version` and `help COMMAND` work; `go install` builds report
+  their module version.
+- `teams.yaml` handling re-synced with cardinalityd `b3171ff` (owner names over 1,024 bytes refused).
+- Price table: 22 models added (Claude Fable 5/5.1, Mythos, Opus 4–5, Sonnet 4–5; GPT-6.2, GPT-5.6,
+  GPT-5.1/5.2), all rows re-verified on 2026-12-06.

@@ -101,7 +101,8 @@ counting, reconciliation, and a CI gate — in something that runs without a ser
 
 - Verified against specifications and documentation, never against a real provider export or a
   production trace.
-- The embedded price table was read from vendor pricing pages on 2026-11-14 and has no history.
+- The embedded price table was read from vendor pricing pages (last on 2026-12-06) and has no
+  history; there is no refresh script yet.
 - OTLP/gRPC is not supported; use OTLP/HTTP or the Collector file exporter.
 - The join between bill and telemetry is by exact model name; a dated snapshot on one side and an
   alias on the other show up as two rows.

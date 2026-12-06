@@ -13,12 +13,28 @@ No proxy in the request path, no SDK, no server, no database.
 $ spendd analyze --teams teams.yaml traces.jsonl
 TEAM          SERVICE        MODEL                    TOKEN TYPE      TOKENS  COST (USD)
 (unassigned)  lab-notebook   llama-3.3-70b-versatile  input          400,000    unpriced
+(unassigned)  lab-notebook   llama-3.3-70b-versatile  output          60,000    unpriced
 payments      checkout-api   claude-sonnet-5-5        input           80,000      0.1600
 payments      checkout-api   claude-sonnet-5-5        cache_read      80,000      0.0080
+payments      checkout-api   claude-sonnet-5-5        cache_write     10,000      0.0250
 ...
 Unpriced:   460,000 tokens have no price and are NOT in the total
-Counted:    7 spans counted · 2 re-delivered spans dropped · 1 agent/aggregate spans skipped · 1 wrapper spans skipped
+Counted:    7 spans counted · 2 re-delivered spans dropped · 1 agent/aggregate spans skipped · 1 wrapper spans skipped · 1 records used deprecated names
 ```
+
+## Install
+
+From the first release on, download an archive for Linux, macOS (amd64, arm64) or Windows
+(amd64) from [Releases](https://github.com/alexremn/spendd/releases), check it against `checksums.txt`
+(`sha256sum -c checksums.txt --ignore-missing`), and put `spendd` on your PATH. Or run the
+container image (distroless, non-root):
+
+```sh
+docker run --rm -v "$PWD":/data -w /data ghcr.io/alexremn/spendd:latest analyze traces.jsonl
+```
+
+`go install github.com/alexremn/spendd/cmd/spendd@latest` works too and reports the module
+version; a plain `go build` reports `dev`.
 
 ## Try it
 
@@ -35,7 +51,8 @@ make check    # gofmt, vet, staticcheck, tests with -race
 ```
 spendd analyze   [flags] [FILE...]   cost by team, service, model and token type
 spendd reconcile [flags] [FILE...]   telemetry cost vs. a provider billing export
-spendd version                       version, pinned semantic conventions, price table
+spendd version | --version           version, pinned semantic conventions, price table
+spendd help COMMAND                  flags of one command
 ```
 
 Shared flags:
@@ -50,6 +67,8 @@ Shared flags:
 
 `analyze`: `--format table|json|focus-csv`, `--group-by day,team,service,namespace,environment,provider,model,token_type`.
 `reconcile`: `--billing FILE`, `--billing-format auto|anthropic-cost-report|csv`, `--format table|json`.
+
+Flags may come before or after FILE arguments; `--` ends the flags (`-` is stdin).
 
 Exit codes: `0` ok, `1` the run failed, `2` the command line was wrong.
 
@@ -67,37 +86,46 @@ service:
     metrics: { receivers: [otlp], exporters: [otlp/backend, file/spendd] }
 ```
 
-Then `spendd analyze /var/lib/otelcol/genai.jsonl`. Gzip and multiple files work.
+Then `spendd analyze /var/lib/otelcol/genai.jsonl`. Gzip and multiple files work; the exporter's
+default JSON format is required (not `format: proto`, not `compression: zstd`). Each request in a
+file may be up to 16 MiB decoded. A request cut off at the end of a file that is still being
+written is skipped with an `INCOMPLETE` warning, and empty files are skipped with a warning; it is
+an error only when no file holds a request.
 
 **HTTP** — a bounded capture, not a daemon:
 
 ```sh
 spendd analyze --source otlp-http --duration 5m --teams teams.yaml
-# point an OTLP/HTTP exporter at http://127.0.0.1:4318 (protobuf or JSON, gzip ok)
+# point an OTLP/HTTP exporter at http://127.0.0.1:4318 (protobuf or JSON, gzip or uncompressed)
 ```
 
 The receiver is unauthenticated and plaintext: anyone who can reach it can add usage to your
 result or exhaust its memory. Keep it on loopback (the default) or a network you trust. Requests
-are limited to 4 MiB on the wire and 16 MiB decoded; refused requests are counted and reported.
+are limited to 4 MiB on the wire and 16 MiB decoded, and a capture to 1 million records; refused
+requests are counted and reported.
 
 ## What it reads — and what it never reads
 
 Pinned to `open-telemetry/semantic-conventions-genai` @ `e6658f14` (`gen-ai-dev/1.42.0-dev`,
 Development status). The pin is printed by `spendd version` and recorded in every JSON output.
 Deprecated names (`gen_ai.system`, `gen_ai.usage.prompt_tokens`, `gen_ai.usage.completion_tokens`,
-`gen_ai.usage.cache_creation.input_tokens`, the `gen_ai.client.token.usage` histogram) are accepted.
+`gen_ai.usage.cache_creation.input_tokens`, the `gen_ai.client.token.usage` histogram, the
+`deployment.environment` resource attribute) are accepted.
 
 **Prompt and completion content is never stored or printed.** Only the values of an allowlist of
 attributes are kept from each span or data point ([`internal/source/keys.go`](internal/source/keys.go));
 everything else in a decoded payload — other attributes, span events — is discarded without being
-read, and log payloads are not decoded at all. Errors never quote input. Tests feed a canary string
-through every content-bearing field, every output format and every error path.
+read, and no value of a log payload is decoded or kept. Errors never quote telemetry; errors about
+`teams.yaml` and price files give only line numbers, and billing errors quote at most 40 bytes of
+the offending value, escaped. Tests feed a canary string through every content-bearing field,
+every output format and every error path.
 
 ## Counting tokens once
 
 Double counting is the usual way these numbers go wrong, so every exclusion is counted and shown.
 
-- Re-delivered spans (same trace and span ID) count once.
+- Re-delivered spans (same trace and span ID) count once. If the copies disagree, the one reporting
+  the most tokens is kept, whatever the order of the input, with a warning.
 - The innermost span is the call: agent, workflow, framework and caller spans that wrap it are
   skipped. An agent span with nothing beneath it is counted — it is the only record.
 - The outermost service is charged: when your app calls an instrumented gateway, the row has the
@@ -106,6 +134,8 @@ Double counting is the usual way these numbers go wrong, so every exclusion is c
 - Application retries that each got a response **are** counted — they were billed.
 - Spans *or* metrics per service, never both — also when the two pipelines label the service
   slightly differently. Cumulative counters are converted to deltas, one counter per start time.
+  A span or metric point is booked on the UTC day before its end time or timestamp, so midnight
+  belongs to the day that ended.
 - Cache-read, cache-write and reasoning tokens are priced as their own types. Whether a total
   already includes them is taken from the spec unless the data proves otherwise.
 
@@ -115,7 +145,10 @@ What cannot be fixed is flagged instead of guessed:
   than 5%, or its metrics name a model no span reports, you get a warning with the numbers;
 - two instrumentation scopes emitting the same token metric, counters that go backwards, a
   wrapper span that reports more than the calls beneath it, metrics matched to a service only
-  because a label is missing, a capture that had to refuse requests.
+  because a label is missing, a capture that had to refuse requests or a file cut off mid-write;
+- processes that cannot be told apart sharing one metric series: identical points dropped as
+  re-deliveries, different cumulative values at the same instant, cumulative counters without a
+  start time. Each is a warning that asks for an attribute such as `service.instance.id`.
 
 Details and the reasoning behind each rule: [ARCHITECTURE.md](ARCHITECTURE.md#counting-tokens-once).
 
@@ -154,6 +187,8 @@ attribute never matches a rule on it, not even `*`.
   CSV `x_Unassigned`, so those rows can be found whatever the team is called.
 - A rule on any other key never matches and is reported as a warning: it is a typo, or a metric
   label in a file shared with cardinalityd.
+- YAML aliases, a second YAML document and owner names over 1,024 bytes are refused, as in
+  cardinalityd.
 
 ## Prices
 
@@ -169,9 +204,17 @@ models:
   - {provider: anthropic, model: claude-sonnet-5-5, effective_from: 2026-12-01, input: 1.8, output: 9, cache_read: 0.09, cache_write: 2.25}
 ```
 
-The latest entry effective on or before the day of usage wins. Costs are exact decimals, not floats.
+The latest entry effective on or before the day of usage wins. An undated entry in your file
+replaces every embedded entry for that provider and model; a dated one replaces only the embedded
+entry with the same `effective_from`. A rate your entry leaves out is not taken from the embedded
+one: those tokens are reported as unpriced. A model without its own entry is priced from the same name
+without a trailing date snapshot (`-20250929`, `-2025-08-07`, Vertex `@20250929`), with a warning.
+A table needs at least one model and a version; rates above 10,000 USD per 1M tokens, YAML aliases
+and a second YAML document are refused. Costs are exact decimals, not floats.
 Known simplifications (cache TTL, long-context and batch tiers) are listed at the top of the table;
-`reconcile` is how you find out whether they matter for you.
+`reconcile` is how you find out whether they matter for you. Only first-party `anthropic` and
+`openai` prices are embedded: the same models served through Bedrock, Vertex AI or Azure report
+another provider and are unpriced until you add them with `--prices`.
 
 ## Reconciling against the bill
 
@@ -190,11 +233,15 @@ spendd reconcile --billing bill.json --teams teams.yaml genai.jsonl
 `group_by[]=description` is required: without it the report has no model. Concatenate pages into
 one file if `has_more` is true. Any other provider: reshape its export into
 `date,provider,model,cost_usd` and pass it as CSV. A CSV covers only the days that have rows; add a
-row with an empty model and cost 0 for a day that was billed nothing.
+row with an empty model and cost 0 for a day that was billed nothing. A UTF-8 BOM is accepted.
+Rows identical to an earlier one are summed, with a warning: check that the export was not
+concatenated twice.
 
 Per model and day you get billed, attributed, **unattributed** and a status
-(`matched` within 1%, `under_attributed`, `over_attributed`, `no_telemetry`, `unpriced`,
-`not_billed`, `credit`). The headline unattributed total is the sum of the gaps; telemetry that
+(`matched` within 1%, `partially_unpriced` within 1% but with unpriced tokens, `under_attributed`,
+`over_attributed`, `no_telemetry`, `unpriced`, `not_billed`, `credit`). Telemetry on a `credit` row
+is totalled as `credit_attributed_usd`, with a warning, and kept out of the attributed total like
+the credit itself. The headline unattributed total is the sum of the gaps; telemetry that
 claims *more* than was billed for one model is reported separately and never hides a gap elsewhere.
 Costs that are not token costs (web search, code execution) are listed separately.
 Warnings from the analysis — dropped spans, a span/metric mismatch that suggests sampling — are
@@ -202,17 +249,24 @@ repeated here, because they are usually the explanation for a gap.
 
 ## Outputs
 
-- `table` — for people.
-- `json` — `schema_version: spendd/v1alpha1`, full granularity, byte-for-byte deterministic.
+- `table` — for people. Columns are aligned by character count, so names with East Asian wide
+  characters misalign.
+- `json` — `schema_version: spendd/v1alpha1`, full granularity, byte-for-byte deterministic. While
+  the version is `v1alpha1`, fields may be added in any release; a field is renamed, removed or
+  changes meaning only with a new `schema_version`.
 - `focus-csv` — [FOCUS](https://focus.finops.org) v1.4 column names plus `x_` columns for
   everything token-specific. It is FOCUS-*style*: costs are list-price estimates (`ListCost`),
-  not billed amounts, so it is not a conformant billing dataset.
+  not billed amounts, and columns FOCUS requires of a billing dataset (`BilledCost`,
+  `EffectiveCost`, `ContractedCost`, `BillingAccountId`, `BillingPeriodStart`/`End`, `ChargeClass`,
+  `InvoiceIssuerName`, …) are absent, so it is not a conformant dataset. Warnings go to stderr as
+  `spendd: warning: …`, so stdout stays pure CSV.
 
 ## Not in the spike
 
 GPU cost collection (interface only in `internal/gpu`), budgets and `spendd diff`, serve mode, UI,
 enforcement. Limits worth knowing: metric-only services have no span-level dedupe; spans of one
-trace must be in the same run to be related to each other; the bill is joined by exact model name;
+trace must be in the same run to be related to each other; the bill is joined by model name
+(case-insensitive, otherwise exact);
 OTLP/gRPC is not supported (use OTLP/HTTP or the Collector file exporter).
 
 ## License
