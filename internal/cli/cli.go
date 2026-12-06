@@ -122,10 +122,8 @@ func (t *telemetryFlags) analyse(files []string, stdin io.Reader, stderr io.Writ
 		if len(files) == 0 {
 			return nil, nil, usagef("--source otlp-file needs at least one FILE (or - for stdin)")
 		}
-		for _, f := range files {
-			if err := source.ReadFile(f, stdin, batch); err != nil {
-				return nil, nil, err
-			}
+		if err := source.ReadFiles(files, stdin, batch); err != nil {
+			return nil, nil, err
 		}
 	case "otlp-http":
 		if len(files) > 0 {

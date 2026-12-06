@@ -1,6 +1,7 @@
 package source
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -18,15 +19,28 @@ import (
 // prompts and completions into span attributes, and exporters send hundreds of spans per
 // request. They still allow a lot: degenerate input (empty or deeply nested messages) can
 // cost roughly 100x its decoded size in memory, about 1.6 GiB per request, with
-// maxInFlight requests decoding at once.
+// maxInFlight requests decoding at once. Bodies as sent are read before a decode slot is
+// taken, at most maxBodyReads at a time. The file path applies
+// maxDecodedBytes to each request too.
 const (
 	maxWireBytes    = 4 << 20  // request body as sent, possibly compressed
 	maxDecodedBytes = 16 << 20 // request body after decompression
 )
 
+// maxRecords bounds the links + spans + points a capture holds. The costliest record is a
+// Point: 232 bytes plus up to eight strings clipped to maxValueBytes (256), 2,280 bytes in
+// all (a usage span is 2,624 bytes but takes two records, with its link). So a full
+// capture holds at most about 2.3 GB, plus up to a quarter more of the 232 bytes per record
+// while a slice grows. Typical records are a 32-byte link or a span with short strings.
+const maxRecords = 1_000_000
+
 const (
-	maxInFlight     = 2         // requests reading or decoding a body at once
-	maxRecords      = 5_000_000 // links + spans + points held in memory
+	maxInFlight = 2 // requests decompressing or decoding a body at once
+	// maxBodyReads bodies are read at once, each up to maxWireBytes (about 1.4 times that
+	// with the buffer's growth): about 90 MiB in all, whatever the number of connections.
+	// ponytail: senders that stall hold a read until ReadTimeout; a per-peer limit would
+	// keep one peer from holding them all.
+	maxBodyReads    = 16
 	shutdownTimeout = 5 * time.Second
 
 	pathTraces  = "/v1/traces"
@@ -95,7 +109,7 @@ func logSummary(log io.Writer, s Stats) {
 	line := fmt.Sprintf("otlp-http: stopped; accepted %d requests (%d spans, %d token metric points), discarded %d log payloads",
 		s.Payloads+s.LogPayloads, s.SpansSeen, s.PointsSeen, s.LogPayloads)
 	if s.RejectedRequests > 0 {
-		line += fmt.Sprintf("; REJECTED %d requests (capture full or body too large): the result is incomplete", s.RejectedRequests)
+		line += fmt.Sprintf("; REJECTED %d requests (capture full, too large, unsupported, malformed or unreadable): the result may be incomplete", s.RejectedRequests)
 	}
 	fmt.Fprintln(log, line)
 }
@@ -124,6 +138,7 @@ func loopbackHost(host string) bool {
 type receiver struct {
 	log   io.Writer
 	slots chan struct{} // semaphore of maxInFlight: decoding is what costs memory
+	reads chan struct{} // semaphore of maxBodyReads: bodies held while they arrive
 
 	mu     sync.Mutex
 	batch  Batch
@@ -132,7 +147,7 @@ type receiver struct {
 }
 
 func newReceiver(log io.Writer) *receiver {
-	return &receiver{log: log, slots: make(chan struct{}, maxInFlight)}
+	return &receiver{log: log, slots: make(chan struct{}, maxInFlight), reads: make(chan struct{}, maxBodyReads)}
 }
 
 type decodeFunc func(*Batch, []byte) error
@@ -158,11 +173,31 @@ func (rc *receiver) routes(checkHost bool) http.Handler {
 	})
 }
 
+// export decodes a trace or metric export request. Every refusal is counted: the request
+// may have held usage.
 func (rc *receiver) export(proto, json decodeFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		mediaType, ok := encodingOf(r)
-		if !ok {
+		gzipped, known := compressionOf(r)
+		if !ok || !known {
+			rc.reject()
 			fail(w, http.StatusUnsupportedMediaType)
+			return
+		}
+		// The body as sent is read before taking a slot, so clients that stall while
+		// sending cannot hold one; decompressing and decoding are what cost memory. Reads
+		// are bounded on their own, so open connections cannot hold unbounded memory.
+		select {
+		case rc.reads <- struct{}{}:
+		case <-r.Context().Done():
+			rc.reject()
+			return
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWireBytes))
+		<-rc.reads
+		if err != nil {
+			rc.reject()
+			fail(w, statusOf(err))
 			return
 		}
 		// Wait for a slot rather than refuse: an exporter answered 503 may drop the batch,
@@ -171,15 +206,16 @@ func (rc *receiver) export(proto, json decodeFunc) http.HandlerFunc {
 		case rc.slots <- struct{}{}:
 			defer func() { <-rc.slots }()
 		case <-r.Context().Done():
+			rc.reject()
 			return
 		}
-		body, status := readBody(w, r)
-		if status != http.StatusOK {
-			if status == http.StatusRequestEntityTooLarge {
+		if gzipped {
+			var status int
+			if body, status = inflate(bytes.NewReader(body)); status != http.StatusOK {
 				rc.reject()
+				fail(w, status)
+				return
 			}
-			fail(w, status)
-			return
 		}
 		decode := proto
 		if mediaType == "application/json" {
@@ -187,6 +223,7 @@ func (rc *receiver) export(proto, json decodeFunc) http.HandlerFunc {
 		}
 		var local Batch
 		if decode(&local, body) != nil {
+			rc.reject()
 			// Never the decoder's error: it can quote payload bytes.
 			http.Error(w, "malformed OTLP request", http.StatusBadRequest)
 			return
@@ -220,26 +257,30 @@ func encodingOf(r *http.Request) (string, bool) {
 	return mediaType, mediaType == "application/x-protobuf" || mediaType == "application/json"
 }
 
-// readBody reads the request body within the wire and decompressed size limits.
-func readBody(w http.ResponseWriter, r *http.Request) ([]byte, int) {
-	var body io.Reader = http.MaxBytesReader(w, r.Body, maxWireBytes)
-	switch r.Header.Get("Content-Encoding") {
+// compressionOf reports whether the request body is gzip-compressed, and whether its
+// Content-Encoding is supported at all.
+func compressionOf(r *http.Request) (gzipped, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding"))) {
 	case "", "identity":
-	case "gzip":
-		zr, err := gzip.NewReader(body)
-		if err != nil {
-			return nil, statusOf(err)
-		}
-		defer zr.Close()
-		body = zr
-	default:
-		return nil, http.StatusUnsupportedMediaType
+		return false, true
+	case "gzip", "x-gzip":
+		return true, true
 	}
+	return false, false
+}
+
+// inflate decompresses a gzip body within the decompressed size limit.
+func inflate(body io.Reader) ([]byte, int) {
+	zr, err := gzip.NewReader(body)
+	if err != nil {
+		return nil, http.StatusBadRequest
+	}
+	defer zr.Close()
 	// One byte past the limit tells "exactly at the limit" from "over it" without
 	// inflating more of a compression bomb.
-	data, err := io.ReadAll(io.LimitReader(body, maxDecodedBytes+1))
+	data, err := io.ReadAll(io.LimitReader(zr, maxDecodedBytes+1))
 	if err != nil {
-		return nil, statusOf(err)
+		return nil, http.StatusBadRequest
 	}
 	if len(data) > maxDecodedBytes {
 		return nil, http.StatusRequestEntityTooLarge
@@ -273,8 +314,9 @@ func (rc *receiver) accept(w http.ResponseWriter, mediaType string, local *Batch
 	}
 }
 
-// add merges local into the capture. It reports false when the capture is closed, or full
-// and local holds records; log payloads and empty requests cost no memory and are taken.
+// add merges local into the capture. It reports false when the capture is closed, or when
+// local's records would take it past maxRecords; log payloads and empty requests cost no
+// memory and are taken.
 func (rc *receiver) add(local *Batch) bool {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
@@ -282,7 +324,7 @@ func (rc *receiver) add(local *Batch) bool {
 		return false
 	}
 	held := len(rc.batch.Links) + len(rc.batch.Spans) + len(rc.batch.Points)
-	if held >= maxRecords && len(local.Links)+len(local.Spans)+len(local.Points) > 0 {
+	if n := len(local.Links) + len(local.Spans) + len(local.Points); n > 0 && held+n > maxRecords {
 		rc.batch.Stats.RejectedRequests++
 		if !rc.full {
 			rc.full = true
@@ -294,8 +336,8 @@ func (rc *receiver) add(local *Batch) bool {
 	return true
 }
 
-// reject counts a request refused although it may have held usage, so the analysis can
-// say its result is incomplete.
+// reject counts a trace or metric request refused or abandoned although it may have held
+// usage, so the analysis can say its result may be incomplete.
 func (rc *receiver) reject() {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
@@ -327,4 +369,6 @@ func (b *Batch) merge(o *Batch) {
 	b.Stats.LogPayloads += o.Stats.LogPayloads
 	b.Stats.UnknownPayloads += o.Stats.UnknownPayloads
 	b.Stats.RejectedRequests += o.Stats.RejectedRequests
+	b.Stats.TruncatedRequests += o.Stats.TruncatedRequests
+	b.Stats.EmptyFiles += o.Stats.EmptyFiles
 }

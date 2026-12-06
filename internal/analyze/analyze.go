@@ -82,10 +82,12 @@ type Counting struct {
 	InvalidPoints     int
 	DeprecatedPoints  int // counted points of the deprecated gen_ai.client.token.usage
 
-	ExclusiveTotals  int // usage records whose totals were taken as excluding cached or reasoning tokens
-	LogPayloads      int
-	UnknownPayloads  int
-	RejectedRequests int // otlp-http requests refused: capture full or body too large
+	ExclusiveTotals   int // usage records whose totals were taken as excluding cached or reasoning tokens
+	LogPayloads       int
+	UnknownPayloads   int
+	RejectedRequests  int // otlp-http requests refused or abandoned that may have held usage
+	TruncatedRequests int // requests cut off at the end of a file, skipped
+	EmptyFiles        int // input files without an OTLP export request, skipped
 }
 
 // Result is the outcome of a run. Rows are sorted and deterministic.
@@ -194,6 +196,8 @@ func (c *Counting) fromStats(s source.Stats) {
 	c.LogPayloads = s.LogPayloads
 	c.UnknownPayloads = s.UnknownPayloads
 	c.RejectedRequests = s.RejectedRequests
+	c.TruncatedRequests = s.TruncatedRequests
+	c.EmptyFiles = s.EmptyFiles
 }
 
 // warn adds a warning for every counter that means input was left out.
@@ -208,7 +212,13 @@ func (c *Counting) warn(warn *warnings) {
 		warn.add(fmt.Sprintf("%d JSON objects were not OTLP export requests and were skipped", c.UnknownPayloads))
 	}
 	if c.RejectedRequests > 0 {
-		warn.add(fmt.Sprintf("INCOMPLETE: %d OTLP requests were refused (capture full or request too large); their usage is missing from this result", c.RejectedRequests))
+		warn.add(fmt.Sprintf("INCOMPLETE: %d OTLP requests were refused (capture full, too large, unsupported, malformed or unreadable); their usage may be missing from this result", c.RejectedRequests))
+	}
+	if c.TruncatedRequests > 0 {
+		warn.add(fmt.Sprintf("INCOMPLETE: %d OTLP requests cut off at the end of a file were skipped (the file was still being written or was rotated mid-write); their usage is missing from this result", c.TruncatedRequests))
+	}
+	if c.EmptyFiles > 0 {
+		warn.add(fmt.Sprintf("%d input files held no OTLP export requests and were skipped", c.EmptyFiles))
 	}
 }
 

@@ -80,10 +80,12 @@ type countingJSON struct {
 	InvalidPoints     int `json:"invalid_points"`
 	DeprecatedPoints  int `json:"deprecated_points"`
 
-	ExclusiveTotals  int `json:"exclusive_totals"`
-	LogPayloads      int `json:"log_payloads"`
-	UnknownPayloads  int `json:"unknown_payloads"`
-	RejectedRequests int `json:"rejected_requests"`
+	ExclusiveTotals   int `json:"exclusive_totals"`
+	LogPayloads       int `json:"log_payloads"`
+	UnknownPayloads   int `json:"unknown_payloads"`
+	RejectedRequests  int `json:"rejected_requests"`
+	TruncatedRequests int `json:"truncated_requests"`
+	EmptyFiles        int `json:"empty_files"`
 }
 
 // rowJSON is one cost bucket. CostUSD and PriceRef are null when the row is unpriced:

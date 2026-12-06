@@ -1511,3 +1511,31 @@ func TestMetricsModeReportsNoSpanSelection(t *testing.T) {
 		t.Errorf("counting = %+v: spans were not used, so nothing about their selection should be reported", c)
 	}
 }
+
+func TestSkippedFileInputIsReported(t *testing.T) {
+	b := batch(span(1, 0, "chat", 100, 10))
+	b.Stats.TruncatedRequests = 2
+	b.Stats.EmptyFiles = 3
+	res := run(t, b, Options{})
+	if res.Counting.TruncatedRequests != 2 || res.Counting.EmptyFiles != 3 {
+		t.Errorf("counting = %+v, want 2 truncated requests and 3 empty files", res.Counting)
+	}
+	for _, want := range []string{
+		"INCOMPLETE: 2 OTLP requests cut off at the end of a file were skipped (the file was still being written or was rotated mid-write); their usage is missing from this result",
+		"3 input files held no OTLP export requests and were skipped",
+	} {
+		if !slices.Contains(res.Warnings, want) {
+			t.Errorf("warnings = %q, want %q", res.Warnings, want)
+		}
+	}
+}
+
+func TestRejectedRequestsWarningSaysUsageMayBeMissing(t *testing.T) {
+	b := batch(span(1, 0, "chat", 100, 10))
+	b.Stats.RejectedRequests = 4
+	res := run(t, b, Options{})
+	want := "INCOMPLETE: 4 OTLP requests were refused (capture full, too large, unsupported, malformed or unreadable); their usage may be missing from this result"
+	if !slices.Contains(res.Warnings, want) {
+		t.Errorf("warnings = %q, want %q", res.Warnings, want)
+	}
+}

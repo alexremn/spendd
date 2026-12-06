@@ -119,11 +119,18 @@ type Stats struct {
 	PointsSeen      int // token metric points seen
 	InvalidSpans    int // usage spans dropped: bad token value or no timestamp
 	InvalidPoints   int // token metric points dropped: bad value, type or temporality
-	LogPayloads     int // log payloads discarded without being parsed
+	LogPayloads     int // log payloads discarded without being decoded
 	UnknownPayloads int // JSON objects that are not OTLP export requests
-	// RejectedRequests counts otlp-http requests that were refused although they may have
-	// held usage: the capture was full, or the body was over the size limit.
+	// RejectedRequests counts otlp-http trace and metric requests that were refused although
+	// they may have held usage: the capture was full, the body was too large, unsupported,
+	// malformed or unreadable, or the client gave up waiting.
 	RejectedRequests int
+	// TruncatedRequests counts requests cut off at the end of a file, as when the file is
+	// still being written; they were skipped.
+	TruncatedRequests int
+	// EmptyFiles counts input files (or reads of standard input) that held no OTLP export
+	// request; they were skipped.
+	EmptyFiles int
 }
 
 // Batch is everything extracted from one or more OTLP payloads.

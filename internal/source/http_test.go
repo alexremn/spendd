@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -186,6 +188,9 @@ func TestReceiveAccepts(t *testing.T) {
 		{"json traces with media type parameters", pathTraces, "application/json; charset=utf-8", "", tracesJSONBody, ctJSON, "{}", 1},
 		{"gzip protobuf traces", pathTraces, ctProto, "gzip", func(t *testing.T) []byte { return gzipped(t, tracesProto(t)) }, ctProto, "", 1},
 		{"identity protobuf traces", pathTraces, ctProto, "identity", tracesProto, ctProto, "", 1},
+		{"GZIP in capitals", pathTraces, ctProto, "GZIP", func(t *testing.T) []byte { return gzipped(t, tracesProto(t)) }, ctProto, "", 1},
+		{"x-gzip", pathTraces, ctProto, "x-gzip", func(t *testing.T) []byte { return gzipped(t, tracesProto(t)) }, ctProto, "", 1},
+		{"Identity in mixed case", pathTraces, ctProto, "Identity", tracesProto, ctProto, "", 1},
 		{"json metrics", pathMetrics, ctJSON, "", metricsJSONBody, ctJSON, "{}", 0},
 	}
 	for _, tt := range tests {
@@ -244,19 +249,22 @@ func TestReceiveRejects(t *testing.T) {
 		encoding    string
 		body        []byte
 		want        int
+		// Refused trace and metric requests may have held usage, so they are counted.
+		// Wrong paths and methods are not OTLP exports, and logs never hold usage.
+		wantRejected int
 	}{
-		{"unknown path", http.MethodPost, "/v1/profiles", ctProto, "", nil, http.StatusNotFound},
-		{"GET traces", http.MethodGet, pathTraces, "", "", nil, http.StatusMethodNotAllowed},
-		{"GET logs", http.MethodGet, pathLogs, "", "", nil, http.StatusMethodNotAllowed},
-		{"wrong content type", http.MethodPost, pathTraces, "text/plain", "", []byte("{}"), http.StatusUnsupportedMediaType},
-		{"missing content type", http.MethodPost, pathMetrics, "", "", []byte("{}"), http.StatusUnsupportedMediaType},
-		{"wrong content type on logs", http.MethodPost, pathLogs, "text/plain", "", []byte("x"), http.StatusUnsupportedMediaType},
-		{"unsupported content encoding", http.MethodPost, pathTraces, ctProto, "br", []byte("x"), http.StatusUnsupportedMediaType},
-		{"malformed protobuf", http.MethodPost, pathTraces, ctProto, "", append([]byte{0x0a, 0x7f}, canary...), http.StatusBadRequest},
-		{"malformed protobuf metrics", http.MethodPost, pathMetrics, ctProto, "", append([]byte{0x0a, 0x7f}, canary...), http.StatusBadRequest},
-		{"malformed json", http.MethodPost, pathTraces, ctJSON, "", []byte(`{"resourceSpans":[{"resource":` + canary + `}]}`), http.StatusBadRequest},
-		{"wrongly typed json", http.MethodPost, pathMetrics, ctJSON, "", []byte(`{"resourceMetrics":"` + canary + `"}`), http.StatusBadRequest},
-		{"malformed gzip", http.MethodPost, pathTraces, ctProto, "gzip", []byte(canary), http.StatusBadRequest},
+		{"unknown path", http.MethodPost, "/v1/profiles", ctProto, "", nil, http.StatusNotFound, 0},
+		{"GET traces", http.MethodGet, pathTraces, "", "", nil, http.StatusMethodNotAllowed, 0},
+		{"GET logs", http.MethodGet, pathLogs, "", "", nil, http.StatusMethodNotAllowed, 0},
+		{"wrong content type", http.MethodPost, pathTraces, "text/plain", "", []byte("{}"), http.StatusUnsupportedMediaType, 1},
+		{"missing content type", http.MethodPost, pathMetrics, "", "", []byte("{}"), http.StatusUnsupportedMediaType, 1},
+		{"wrong content type on logs", http.MethodPost, pathLogs, "text/plain", "", []byte("x"), http.StatusUnsupportedMediaType, 0},
+		{"unsupported content encoding", http.MethodPost, pathTraces, ctProto, "br", []byte("x"), http.StatusUnsupportedMediaType, 1},
+		{"malformed protobuf", http.MethodPost, pathTraces, ctProto, "", append([]byte{0x0a, 0x7f}, canary...), http.StatusBadRequest, 1},
+		{"malformed protobuf metrics", http.MethodPost, pathMetrics, ctProto, "", append([]byte{0x0a, 0x7f}, canary...), http.StatusBadRequest, 1},
+		{"malformed json", http.MethodPost, pathTraces, ctJSON, "", []byte(`{"resourceSpans":[{"resource":` + canary + `}]}`), http.StatusBadRequest, 1},
+		{"wrongly typed json", http.MethodPost, pathMetrics, ctJSON, "", []byte(`{"resourceMetrics":"` + canary + `"}`), http.StatusBadRequest, 1},
+		{"malformed gzip", http.MethodPost, pathTraces, ctProto, "gzip", []byte(canary), http.StatusBadRequest, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -285,10 +293,94 @@ func TestReceiveRejects(t *testing.T) {
 			if strings.Contains(string(got.body), canary) || strings.Contains(c.log.String(), canary) {
 				t.Errorf("payload leaked: response %q, log %q", got.body, c.log.String())
 			}
-			if !reflect.DeepEqual(c.batch, Batch{}) {
-				t.Errorf("rejected request reached the batch: %+v", c.batch)
+			if want := (Batch{Stats: Stats{RejectedRequests: tt.wantRejected}}); !reflect.DeepEqual(c.batch, want) {
+				t.Errorf("batch = %+v, want %+v", c.batch, want)
 			}
 		})
+	}
+}
+
+func TestReceiverCountsUnreadableBody(t *testing.T) {
+	rc := newReceiver(io.Discard)
+	w := httptest.NewRecorder()
+	rc.routes(false).ServeHTTP(w, protoRequest(t, iotest.ErrReader(errors.New("connection reset"))))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", w.Code)
+	}
+	if want := (Stats{RejectedRequests: 1}); rc.batch.Stats != want {
+		t.Errorf("stats = %+v, want %+v", rc.batch.Stats, want)
+	}
+}
+
+// Clients that never finish sending their body must not keep others from being decoded.
+func TestReceiveDecodesWhileBodiesStall(t *testing.T) {
+	c := startCapture(t)
+	var stalled sync.WaitGroup
+	defer stalled.Wait()
+	for range maxInFlight + 1 {
+		pr, pw := io.Pipe()
+		defer pw.CloseWithError(errors.New("client gave up"))
+		req, err := http.NewRequest(http.MethodPost, c.url+pathTraces, pr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", ctProto)
+		stalled.Go(func() {
+			if resp, err := http.DefaultClient.Do(req); err == nil {
+				resp.Body.Close()
+			}
+		})
+	}
+	time.Sleep(100 * time.Millisecond) // let the stalled requests reach the handler
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Post(c.url+pathTraces, ctProto, bytes.NewReader(tracesProto(t)))
+	if err != nil {
+		t.Fatalf("request behind stalled bodies: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("status = %d, want 200", resp.StatusCode)
+	}
+}
+
+func TestReceiveBoundsBodiesReadAtOnce(t *testing.T) {
+	c := startCapture(t)
+	var stalled sync.WaitGroup
+	defer stalled.Wait()
+	writers := make([]*io.PipeWriter, 0, maxBodyReads)
+	for range maxBodyReads {
+		pr, pw := io.Pipe()
+		writers = append(writers, pw)
+		defer pw.CloseWithError(errors.New("client gave up"))
+		req, err := http.NewRequest(http.MethodPost, c.url+pathTraces, pr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", ctProto)
+		stalled.Go(func() {
+			if resp, err := http.DefaultClient.Do(req); err == nil {
+				resp.Body.Close()
+			}
+		})
+	}
+	time.Sleep(100 * time.Millisecond) // let the stalled requests reach the handler
+
+	short := &http.Client{Timeout: 300 * time.Millisecond}
+	if resp, err := short.Post(c.url+pathTraces, ctProto, bytes.NewReader(tracesProto(t))); err == nil {
+		resp.Body.Close()
+		t.Fatalf("a body was read while %d others were being read: status %d", maxBodyReads, resp.StatusCode)
+	}
+	writers[0].Close() // one stalled sender finishes its (empty) body
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Post(c.url+pathTraces, ctProto, bytes.NewReader(tracesProto(t)))
+	if err != nil {
+		t.Fatalf("request after a reader freed up: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("status = %d, want 200", resp.StatusCode)
 	}
 }
 
@@ -311,13 +403,11 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func TestReadBodyStopsInflatingAtLimit(t *testing.T) {
+func TestInflateStopsAtLimit(t *testing.T) {
 	bomb := gzipBomb(t, 4*maxDecodedBytes>>20)
 	body := &countingReader{r: bytes.NewReader(bomb)}
-	req := httptest.NewRequest(http.MethodPost, pathTraces, body)
-	req.Header.Set("Content-Encoding", "gzip")
 
-	if _, status := readBody(httptest.NewRecorder(), req); status != http.StatusRequestEntityTooLarge {
+	if _, status := inflate(body); status != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413", status)
 	}
 	if n := body.n.Load(); n > int64(len(bomb)/2) {
@@ -543,8 +633,11 @@ func TestReceiverWaitsForAFreeSlot(t *testing.T) {
 		t.Fatalf("request finished with status %d while every slot was taken, want it to wait", w.Code)
 	case <-time.After(100 * time.Millisecond):
 	}
-	if n := body.n.Load(); n != 0 {
-		t.Fatalf("read %d body bytes before getting a slot, want 0", n)
+	rc.mu.Lock()
+	decoded := rc.batch.Stats.Payloads
+	rc.mu.Unlock()
+	if decoded != 0 {
+		t.Fatal("request decoded before getting a slot")
 	}
 	<-rc.slots // one slow request finishes
 	select {
@@ -578,8 +671,9 @@ func TestReceiverStopsWaitingWhenRequestIsCancelled(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("handler still waiting after its request was cancelled")
 	}
-	if n := body.n.Load(); n != 0 || !reflect.DeepEqual(rc.batch, Batch{}) {
-		t.Errorf("cancelled request was read (%d bytes) or decoded: %+v", n, rc.batch)
+	// The client gave up: whatever usage it sent is missing, so it counts as refused.
+	if want := (Batch{Stats: Stats{RejectedRequests: 1}}); !reflect.DeepEqual(rc.batch, want) {
+		t.Errorf("batch = %+v, want %+v: a cancelled request is counted, never decoded", rc.batch, want)
 	}
 	if len(rc.slots) != maxInFlight {
 		t.Errorf("%d slots taken, want %d: a request that never got a slot must not free one", len(rc.slots), maxInFlight)
@@ -673,6 +767,36 @@ func TestReceiverFull(t *testing.T) {
 	}
 	if want := (Stats{RejectedRequests: 2, LogPayloads: 1}); rc.batch.Stats != want {
 		t.Errorf("stats = %+v, want %+v: refused requests are counted, not merged", rc.batch.Stats, want)
+	}
+}
+
+func TestReceiverRefusesRequestThatWouldOverfill(t *testing.T) {
+	// tracesProto holds 3 records: 2 links and 1 usage span.
+	tests := []struct {
+		name       string
+		held       int
+		wantStatus int
+		wantStats  Stats
+	}{
+		{"fills the capture exactly", maxRecords - 3, http.StatusOK, Stats{Payloads: 1, SpansSeen: 2}},
+		{"one record too many", maxRecords - 2, http.StatusServiceUnavailable, Stats{RejectedRequests: 1}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rc := newReceiver(io.Discard)
+			rc.batch.Links = make([]Link, tt.held)
+			w := httptest.NewRecorder()
+			rc.routes(false).ServeHTTP(w, protoRequest(t, bytes.NewReader(tracesProto(t))))
+			if w.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d", w.Code, tt.wantStatus)
+			}
+			if rc.batch.Stats != tt.wantStats {
+				t.Errorf("stats = %+v, want %+v", rc.batch.Stats, tt.wantStats)
+			}
+			if held := len(rc.batch.Links) + len(rc.batch.Spans) + len(rc.batch.Points); held > maxRecords {
+				t.Errorf("capture holds %d records, over the %d limit", held, maxRecords)
+			}
+		})
 	}
 }
 
