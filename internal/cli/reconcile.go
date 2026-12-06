@@ -21,7 +21,8 @@ func runReconcile(args []string, stdin io.Reader, stdout, stderr io.Writer) erro
 		"a CSV covers only the provider and date pairs it has rows for: a row with an empty model and cost_usd 0 covers one without cost")
 	billingFormat := fs.String("billing-format", reconcile.FormatAuto, "billing export format: auto, anthropic-cost-report or csv")
 	format := fs.String("format", "table", "output format: table or json")
-	if err := parse(fs, args); err != nil {
+	files, err := parse(fs, args)
+	if err != nil {
 		return err
 	}
 	if *billing == "" {
@@ -47,7 +48,7 @@ func runReconcile(args []string, stdin io.Reader, stdout, stderr io.Writer) erro
 	if err != nil {
 		return fmt.Errorf("%s: %w", *billing, err)
 	}
-	res, _, err := tf.analyse(fs.Args(), stdin, stderr)
+	res, _, err := tf.analyse(files, stdin, stderr)
 	if err != nil {
 		return err
 	}

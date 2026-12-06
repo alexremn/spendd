@@ -85,6 +85,13 @@ func TestReconcileCommandJSON(t *testing.T) {
 	}
 }
 
+func TestReconcileAcceptsFlagsAfterFiles(t *testing.T) {
+	code, out, errOut := reconcileCLI(t, demoTracesFile, "--billing", demoCostReport, "--format", "json")
+	if code != exitOK || !json.Valid([]byte(out)) {
+		t.Fatalf("exit %d, valid JSON %v, stderr: %s", code, json.Valid([]byte(out)), errOut)
+	}
+}
+
 func TestReconcileCommandErrors(t *testing.T) {
 	tests := []struct {
 		name     string

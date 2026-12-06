@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -38,8 +39,8 @@ FILE is OTLP JSON as written by the OpenTelemetry Collector file exporter ("-" f
 Run "spendd <command> -h" for the flags of a command.
 `
 
-// errUsage marks command-line mistakes.
-var errUsage = errors.New("usage")
+// usageError marks command-line mistakes.
+type usageError struct{ error }
 
 // Run executes spendd with args (without the program name) and returns the exit code.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, version string) int {
@@ -53,11 +54,10 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, version strin
 		err = runAnalyze(args[1:], stdin, stdout, stderr)
 	case "reconcile":
 		err = runReconcile(args[1:], stdin, stdout, stderr)
-	case "version":
-		err = runVersion(stdout, version)
+	case "version", "--version", "-version":
+		err = runVersion(args[1:], stdout, stderr, version)
 	case "-h", "--help", "help":
-		fmt.Fprint(stdout, usage)
-		return exitOK
+		return runHelp(args[1:], stdin, stdout, stderr, version)
 	default:
 		fmt.Fprintf(stderr, "spendd: unknown command %q\n\n%s", args[0], usage)
 		return exitUsage
@@ -68,7 +68,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, version strin
 	case errors.Is(err, flag.ErrHelp):
 		return exitOK
 	// Errors can embed provider and model names taken from telemetry: never raw to a terminal.
-	case errors.Is(err, errUsage):
+	case errors.As(err, new(usageError)):
 		fmt.Fprintf(stderr, "spendd: %s\n", output.Clean(err.Error()))
 		return exitUsage
 	default:
@@ -78,7 +78,22 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, version strin
 }
 
 func usagef(format string, a ...any) error {
-	return fmt.Errorf("%w: %s", errUsage, fmt.Sprintf(format, a...))
+	return usageError{fmt.Errorf(format, a...)}
+}
+
+// runHelp prints the top-level usage, or the flags of one command. Help that was asked
+// for goes to stdout.
+func runHelp(args []string, stdin io.Reader, stdout, stderr io.Writer, version string) int {
+	switch {
+	case len(args) == 0:
+		fmt.Fprint(stdout, usage)
+		return exitOK
+	case len(args) == 1 && (args[0] == "analyze" || args[0] == "reconcile" || args[0] == "version"):
+		return Run([]string{args[0], "-h"}, stdin, stdout, stdout, version)
+	default:
+		fmt.Fprintf(stderr, "spendd: unknown command %q\n\n%s", strings.Join(args, " "), usage)
+		return exitUsage
+	}
 }
 
 // telemetryFlags are the flags shared by every command that reads telemetry.
@@ -158,21 +173,38 @@ func newFlagSet(name string, stderr io.Writer, synopsis string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: spendd %s\n\nFlags:\n", synopsis)
-		fs.PrintDefaults()
+		fmt.Fprintf(stderr, "Usage: spendd %s\n", synopsis)
+		n := 0
+		fs.VisitAll(func(*flag.Flag) { n++ })
+		if n > 0 {
+			fmt.Fprint(stderr, "\nFlags:\n")
+			fs.PrintDefaults()
+		}
 	}
 	return fs
 }
 
-// parse parses flags, mapping flag errors to usage errors.
-func parse(fs *flag.FlagSet, args []string) error {
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return err
+// parse parses flags, mapping flag errors to usage errors, and returns the positional
+// arguments. Flags may come after positional arguments; "--" ends the flags.
+func parse(fs *flag.FlagSet, args []string) ([]string, error) {
+	var positional []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil, err
+			}
+			return nil, usagef("%v", err)
 		}
-		return usagef("%v", err)
+		rest := fs.Args()
+		if len(rest) == 0 {
+			return positional, nil
+		}
+		if n := len(args) - len(rest); n > 0 && args[n-1] == "--" {
+			return append(positional, rest...), nil
+		}
+		positional = append(positional, rest[0])
+		args = rest[1:]
 	}
-	return nil
 }
 
 func runAnalyze(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -181,7 +213,8 @@ func runAnalyze(args []string, stdin io.Reader, stdout, stderr io.Writer) error 
 	tf.register(fs)
 	format := fs.String("format", "table", "output format: table, json or focus-csv")
 	groupBy := fs.String("group-by", "team,service,model,token_type", "table columns: day, team, service, namespace, environment, provider, model, token_type")
-	if err := parse(fs, args); err != nil {
+	files, err := parse(fs, args)
+	if err != nil {
 		return err
 	}
 	dims, err := output.ParseGroupBy(*groupBy)
@@ -194,7 +227,7 @@ func runAnalyze(args []string, stdin io.Reader, stdout, stderr io.Writer) error 
 		return usagef("--format must be table, json or focus-csv, got %q", *format)
 	}
 
-	res, _, err := tf.analyse(fs.Args(), stdin, stderr)
+	res, _, err := tf.analyse(files, stdin, stderr)
 	if err != nil {
 		return err
 	}
@@ -202,13 +235,27 @@ func runAnalyze(args []string, stdin io.Reader, stdout, stderr io.Writer) error 
 	case "json":
 		return output.JSON(stdout, res)
 	case "focus-csv":
-		return output.FocusCSV(stdout, res)
+		if err := output.FocusCSV(stdout, res); err != nil {
+			return err
+		}
+		// A CSV row has no place for warnings: stderr keeps stdout pure CSV.
+		for _, w := range res.Warnings {
+			fmt.Fprintf(stderr, "spendd: warning: %s\n", output.Clean(w))
+		}
+		return nil
 	default:
 		return output.Table(stdout, res, dims)
 	}
 }
 
-func runVersion(stdout io.Writer, version string) error {
+func runVersion(args []string, stdout, stderr io.Writer, version string) error {
+	extra, err := parse(newFlagSet("version", stderr, "version"), args)
+	if err != nil {
+		return err
+	}
+	if len(extra) > 0 {
+		return usagef("version takes no arguments, got %q", extra[0])
+	}
 	table, err := pricing.Default()
 	if err != nil {
 		return err

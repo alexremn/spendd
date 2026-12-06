@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/csv"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -33,11 +34,16 @@ func runSpendd(t *testing.T, stdin string, args ...string) (code int, stdout, st
 	return code, out.String(), errOut.String()
 }
 
-// analyzeOK runs "spendd analyze args..." and fails the test unless it succeeds silently.
+// analyzeOK runs "spendd analyze args..." and fails the test unless it succeeds with
+// nothing on stderr but warnings (focus-csv has no other place for them).
 func analyzeOK(t *testing.T, args ...string) string {
 	t.Helper()
 	code, stdout, stderr := runSpendd(t, "", append([]string{"analyze"}, args...)...)
-	if code != exitOK || stderr != "" {
+	onlyWarnings := true
+	for _, l := range strings.Split(strings.TrimSuffix(stderr, "\n"), "\n") {
+		onlyWarnings = onlyWarnings && (stderr == "" || strings.HasPrefix(l, "spendd: warning: "))
+	}
+	if code != exitOK || !onlyWarnings {
 		t.Fatalf("analyze %v: exit %d, stderr:\n%s", args, code, stderr)
 	}
 	return stdout
@@ -112,6 +118,17 @@ func TestCommandLine(t *testing.T) {
 		{"bad --source", []string{"analyze", "--source", "kafka", demoTracesFile}, exitUsage, nil, []string{"--source", `"kafka"`}},
 		{"unknown flag", []string{"analyze", "--frobnicate", demoTracesFile}, exitUsage, nil, []string{"frobnicate"}},
 		{"analyze -h", []string{"analyze", "-h"}, exitOK, nil, []string{"Usage: spendd analyze", "-format"}},
+		{"flags after FILE", []string{"analyze", demoTracesFile, "--format", "json"}, exitOK, []string{`"schema_version"`}, nil},
+		{"-- ends the flags", []string{"analyze", demoTracesFile, "--", "--format"}, exitError, nil, []string{"open --format"}},
+		{"--version", []string{"--version"}, exitOK, []string{"spendd test", source.SemconvRef}, nil},
+		{"-version", []string{"-version"}, exitOK, []string{"spendd test"}, nil},
+		{"version with an argument", []string{"version", "extra"}, exitUsage, nil, []string{"version takes no arguments"}},
+		{"version with an unknown flag", []string{"version", "--bogus"}, exitUsage, nil, []string{"bogus"}},
+		{"help analyze", []string{"help", "analyze"}, exitOK, []string{"Usage: spendd analyze", "-format", "-group-by"}, nil},
+		{"help reconcile", []string{"help", "reconcile"}, exitOK, []string{"Usage: spendd reconcile", "-billing"}, nil},
+		{"help version", []string{"help", "version"}, exitOK, []string{"Usage: spendd version"}, nil},
+		{"help unknown command", []string{"help", "frobnicate"}, exitUsage, nil, []string{`unknown command "frobnicate"`}},
+		{"usage error has one prefix", []string{"analyze", "--format", "xml", demoTracesFile}, exitUsage, nil, []string{"spendd: --format must be"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -142,6 +159,33 @@ func TestAnalyzeReadsStdin(t *testing.T) {
 	code, got, stderr := runSpendd(t, string(data), "analyze", "--teams", demoTeamsFile, "-")
 	if code != exitOK || got != want {
 		t.Errorf("stdin run: exit %d, stderr %q; output equal to file run: %v", code, stderr, got == want)
+	}
+}
+
+func TestAnalyzeReadsStdinWithFlagsAfterIt(t *testing.T) {
+	data, err := os.ReadFile(demoTracesFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := analyzeOK(t, "--teams", demoTeamsFile, demoTracesFile)
+	code, got, stderr := runSpendd(t, string(data), "analyze", "-", "--teams", demoTeamsFile)
+	if code != exitOK || got != want {
+		t.Errorf("stdin run: exit %d, stderr %q; output equal to file run: %v", code, stderr, got == want)
+	}
+}
+
+// TestFocusCSVWarningsGoToStderr: the CSV has no place for warnings, so they go to stderr
+// and stdout stays pure CSV.
+func TestFocusCSVWarningsGoToStderr(t *testing.T) {
+	code, stdout, stderr := runSpendd(t, "", "analyze", "--format", "focus-csv", fixturePath("unpriced_model"))
+	if code != exitOK {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+	}
+	if !strings.Contains(stderr, "spendd: warning: UNPRICED mistral_ai/mistral-large-3") {
+		t.Errorf("stderr lacks the unpriced warning:\n%s", stderr)
+	}
+	if _, err := csv.NewReader(strings.NewReader(stdout)).ReadAll(); err != nil || strings.Contains(stdout, "UNPRICED") {
+		t.Errorf("stdout is not pure CSV (%v):\n%s", err, stdout)
 	}
 }
 
