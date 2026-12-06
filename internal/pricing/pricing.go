@@ -2,18 +2,19 @@
 package pricing
 
 import (
-	"bytes"
 	_ "embed"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/alexremn/spendd/internal/strictyaml"
 )
 
 // TokenType is a separately billed kind of token.
@@ -104,23 +105,29 @@ type file struct {
 	Models     []fileEntry `yaml:"models"`
 }
 
-// Parse reads a price table. Unknown fields, non-USD currencies, malformed prices and
-// duplicate entries are errors: a price table that is silently half-read is worse than none.
+// maxRate is the highest price accepted, in USD per 1M tokens: far above any list price, so
+// that a typo of a few digits is refused rather than priced.
+var maxRate = big.NewRat(10_000, 1)
+
+// Parse reads a price table. Unknown fields, YAML aliases, a second document, non-USD
+// currencies, malformed or implausible prices and duplicate entries are errors: a price table
+// that is silently half-read is worse than none. Errors never quote the table's text.
 func Parse(data []byte) (*Table, error) {
 	var f file
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	if err := dec.Decode(&f); err != nil && !errors.Is(err, io.EOF) {
+	if err := strictyaml.Decode(data, &f); err != nil {
 		return nil, fmt.Errorf("parse price table: %w", err)
 	}
-	if f.Version == "" {
+	if strings.TrimSpace(f.Version) == "" {
 		return nil, errors.New("price table: version is required")
 	}
 	if f.Currency != "USD" {
-		return nil, fmt.Errorf("price table: currency must be USD, got %q", f.Currency)
+		return nil, errors.New("price table: currency must be USD")
 	}
 	if f.Unit != "per_1m_tokens" {
-		return nil, fmt.Errorf("price table: unit must be per_1m_tokens, got %q", f.Unit)
+		return nil, errors.New("price table: unit must be per_1m_tokens")
+	}
+	if len(f.Models) == 0 {
+		return nil, errors.New("price table: no models")
 	}
 
 	t := &Table{Version: f.Version, VerifiedOn: f.VerifiedOn, entries: map[string][]*Entry{}}
@@ -132,7 +139,7 @@ func Parse(data []byte) (*Table, error) {
 		k := key(e.Provider, e.Model)
 		for _, other := range t.entries[k] {
 			if other.EffectiveFrom.Equal(e.EffectiveFrom) {
-				return nil, fmt.Errorf("price table: models[%d]: duplicate entry %s", i, e.Ref())
+				return nil, fmt.Errorf("price table: models[%d]: duplicate entry: an earlier one has the same provider, model and effective_from", i)
 			}
 		}
 		t.entries[k] = append(t.entries[k], e)
@@ -156,18 +163,24 @@ func (fe fileEntry) entry() (*Entry, error) {
 		Input: fe.Input, Output: fe.Output, CacheRead: fe.CacheRead,
 		CacheWrite: fe.CacheWrite, Reasoning: fe.Reasoning,
 	} {
-		if d != nil {
-			e.rates[t] = d.Rat
+		if d == nil {
+			continue
 		}
+		if d.Cmp(maxRate) > 0 {
+			return nil, fmt.Errorf("%s price is above %s USD per 1M tokens", t, Decimal(maxRate))
+		}
+		e.rates[t] = d.Rat
 	}
 	if len(e.rates) == 0 {
-		return nil, fmt.Errorf("%s has no prices", e.Ref())
+		return nil, errors.New("no prices")
 	}
 	return e, nil
 }
 
-// Merge returns a new table with the entries of over layered on top of t: an entry with the
-// same provider, model and effective date replaces the one in t.
+// Merge returns a new table with the entries of over layered on top of t. When over has an
+// undated entry for a provider and model, its entries replace all of t's for that model:
+// a price for all dates must not lose to a dated one in t. Otherwise an entry with the same
+// provider, model and effective date replaces the one in t and the others are kept.
 func (t *Table) Merge(over *Table) *Table {
 	out := &Table{
 		Version:    t.Version + "+" + over.Version,
@@ -178,6 +191,10 @@ func (t *Table) Merge(over *Table) *Table {
 		out.entries[k] = append([]*Entry(nil), es...)
 	}
 	for k, es := range over.entries {
+		if slices.ContainsFunc(es, func(e *Entry) bool { return e.EffectiveFrom.IsZero() }) {
+			out.entries[k] = append([]*Entry(nil), es...)
+			continue
+		}
 		for _, e := range es {
 			replaced := false
 			for i, old := range out.entries[k] {
@@ -201,10 +218,12 @@ func (t *Table) sort() {
 	}
 }
 
-var snapshotSuffix = regexp.MustCompile(`-(\d{8}|\d{4}-\d{2}-\d{2})$`)
+// snapshotSuffix is a trailing snapshot date from 2000 on: "-20250929", "-2025-08-07" or,
+// as Vertex AI names Claude models, "@20250929". Other trailing digits are part of the name.
+var snapshotSuffix = regexp.MustCompile(`(-20\d\d(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])|-20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])|@20\d\d(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01]))$`)
 
 // BaseModel returns the model name in lower case without a trailing snapshot date
-// ("-20250929", "-2025-08-07"): the name providers use for the undated model.
+// ("-20250929", "-2025-08-07", "@20250929"): the name providers use for the undated model.
 func BaseModel(model string) string {
 	return snapshotSuffix.ReplaceAllString(normalize(model), "")
 }
@@ -299,7 +318,7 @@ func (d *decimal) UnmarshalYAML(n *yaml.Node) error {
 	}
 	r, err := ParseDecimal(n.Value)
 	if err != nil {
-		return fmt.Errorf("line %d: %w", n.Line, err)
+		return fmt.Errorf("line %d: price must be a plain non-negative decimal", n.Line)
 	}
 	d.Rat = r
 	return nil
@@ -311,7 +330,7 @@ type day struct{ time.Time }
 func (d *day) UnmarshalYAML(n *yaml.Node) error {
 	t, err := time.Parse(time.DateOnly, strings.TrimSpace(n.Value))
 	if err != nil {
-		return fmt.Errorf("line %d: effective_from must be YYYY-MM-DD, got %q", n.Line, n.Value)
+		return fmt.Errorf("line %d: effective_from must be YYYY-MM-DD", n.Line)
 	}
 	d.Time = t
 	return nil

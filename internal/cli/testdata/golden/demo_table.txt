@@ -19,7 +19,7 @@ Window:     2026-11-10T10:00:03Z .. 2026-11-11T10:00:00Z (UTC)
 Unpriced:   460,000 tokens have no price and are NOT in the total
 Counted:    7 spans counted · 2 re-delivered spans dropped · 1 agent/aggregate spans skipped · 1 wrapper spans skipped · 1 records used deprecated names
 Semconv:    https://opentelemetry.io/schemas/gen-ai-dev/1.42.0-dev @ e6658f14c9d9
-Prices:     table 2026-11-14, USD list prices
+Prices:     table 2026-12-06, USD list prices
 
 Warnings:
   ! UNPRICED groq/llama-3.3-70b-versatile: 460000 tokens have no cost (no price entry); add the model with --prices

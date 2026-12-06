@@ -11,7 +11,7 @@ Unpriced:   320,000 tokens have no price and are NOT in the total
 Unassigned: $0.0250 (100.0%) matched no team
 Counted:    2 spans counted
 Semconv:    https://opentelemetry.io/schemas/gen-ai-dev/1.42.0-dev @ e6658f14c9d9
-Prices:     table 2026-11-14, USD list prices
+Prices:     table 2026-12-06, USD list prices
 
 Warnings:
   ! UNPRICED mistral_ai/mistral-large-3: 320000 tokens have no cost (no price entry); add the model with --prices

@@ -14,4 +14,4 @@ Window:     2026-11-12T09:00:00Z .. 2026-11-12T09:02:00Z (UTC)
 Unassigned: $0.2085 (100.0%) matched no team
 Counted:    3 spans counted · 2 records used deprecated names
 Semconv:    https://opentelemetry.io/schemas/gen-ai-dev/1.42.0-dev @ e6658f14c9d9
-Prices:     table 2026-11-14, USD list prices
+Prices:     table 2026-12-06, USD list prices

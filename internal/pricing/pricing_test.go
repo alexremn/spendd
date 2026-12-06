@@ -46,6 +46,48 @@ func TestEmbeddedTableIsValid(t *testing.T) {
 	}
 }
 
+// Spot checks of the rows verified on 2026-12-06; "-" is a rate the table leaves out.
+func TestEmbeddedTableRows(t *testing.T) {
+	tbl, err := Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tbl.Version != "2026-12-06" || tbl.VerifiedOn != "2026-12-06" {
+		t.Errorf("version %q verified on %q, want 2026-12-06", tbl.Version, tbl.VerifiedOn)
+	}
+	for _, tt := range []struct {
+		provider, model                      string
+		input, output, cacheRead, cacheWrite string
+	}{
+		{"anthropic", "claude-fable-5-1", "10", "50", "0.25", "12.5"},
+		{"anthropic", "claude-mythos-5-2", "8", "40", "0.2", "10"},
+		{"anthropic", "claude-opus-5", "5", "25", "0.5", "6.25"},
+		{"anthropic", "claude-opus-4", "15", "75", "1.5", "18.75"},
+		{"anthropic", "claude-sonnet-5", "2", "10", "0.2", "2.5"},
+		{"anthropic", "claude-sonnet-4", "3", "15", "0.3", "3.75"},
+		{"openai", "gpt-6.2-astra", "8", "40", "0.4", "10"},
+		{"openai", "gpt-6.2-sol", "2", "10", "0.1", "2.5"},
+		{"openai", "gpt-6-sol", "2", "10", "0.2", "-"},
+		{"openai", "gpt-5.6-luna", "0.2", "1.2", "0.02", "-"},
+		{"openai", "gpt-5.2", "1.75", "14", "0.175", "-"},
+	} {
+		e, ok := tbl.Lookup(tt.provider, tt.model, date("2026-12-06"))
+		if !ok || !e.IsFor(tt.model) {
+			t.Errorf("%s/%s not in the embedded table", tt.provider, tt.model)
+			continue
+		}
+		for typ, want := range map[TokenType]string{Input: tt.input, Output: tt.output, CacheRead: tt.cacheRead, CacheWrite: tt.cacheWrite} {
+			got := "-"
+			if r, ok := e.Rate(typ); ok {
+				got = Decimal(r)
+			}
+			if got != want {
+				t.Errorf("%s/%s %s = %s, want %s", tt.provider, tt.model, typ, got, want)
+			}
+		}
+	}
+}
+
 func TestLookup(t *testing.T) {
 	tbl := mustParse(t, `
   - {provider: openai, model: gpt-x, input: 1}
@@ -148,13 +190,19 @@ func TestParseErrors(t *testing.T) {
 		{"wrong currency", "version: t\ncurrency: EUR\nunit: per_1m_tokens\n", "currency must be USD"},
 		{"wrong unit", "version: t\ncurrency: USD\nunit: per_1k_tokens\n", "unit must be per_1m_tokens"},
 		{"unknown field", header + "  - {provider: p, model: m, input: 1, inptu: 2}\n", "inptu"},
-		{"negative price", header + "  - {provider: p, model: m, input: -1}\n", "invalid amount"},
-		{"non-numeric price", header + "  - {provider: p, model: m, input: free}\n", "invalid amount"},
-		{"no prices", header + "  - {provider: p, model: m}\n", "has no prices"},
+		{"negative price", header + "  - {provider: p, model: m, input: -1}\n", "plain non-negative decimal"},
+		{"non-numeric price", header + "  - {provider: p, model: m, input: free}\n", "plain non-negative decimal"},
+		{"no prices", header + "  - {provider: p, model: m}\n", "models[0]: no prices"},
 		{"missing model", header + "  - {provider: p, input: 1}\n", "provider and model are required"},
 		{"bad date", header + "  - {provider: p, model: m, input: 1, effective_from: 01/02/2026}\n", "YYYY-MM-DD"},
 		{"duplicate entry", header + "  - {provider: p, model: m, input: 1}\n  - {provider: P, model: M, input: 2}\n", "duplicate entry"},
 		{"not yaml", "{{{", "parse price table"},
+		{"blank version", "version: \" \"\ncurrency: USD\nunit: per_1m_tokens\n" + "models:\n  - {provider: p, model: m, input: 1}\n", "version is required"},
+		{"no models", "version: t\ncurrency: USD\nunit: per_1m_tokens\n", "no models"},
+		{"empty models", header + "  []\n", "no models"},
+		{"rate above the cap", header + "  - {provider: p, model: m, input: 10000.01}\n", "above 10000"},
+		{"alias", header + "  - &a {provider: p, model: m, input: 1}\n  - {<<: *a, model: n}\n", "aliases are not supported"},
+		{"second document", header + "  - {provider: p, model: m, input: 1}\n---\nversion: x\n", "multiple YAML documents"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -231,6 +279,8 @@ func TestDecimalIsExactAtAnyPrecision(t *testing.T) {
 func TestBaseModelAndIsFor(t *testing.T) {
 	for in, want := range map[string]string{
 		"GPT-X-2025-08-07": "gpt-x", "claude-y-20250929": "claude-y", "gpt-x": "gpt-x", "o3-2025": "o3-2025", " m1 ": "m1",
+		"claude-y@20250929": "claude-y", "model-12345678": "model-12345678", "m-20251399": "m-20251399",
+		"m-2025-13-01": "m-2025-13-01", "m-19991231": "m-19991231", "m@2025-09-29": "m@2025-09-29",
 	} {
 		if got := BaseModel(in); got != want {
 			t.Errorf("BaseModel(%q) = %q, want %q", in, got, want)
@@ -250,5 +300,56 @@ func TestRateReturnsACopy(t *testing.T) {
 	r.SetInt64(999)
 	if again, _ := e.Rate(Input); Decimal(again) != "3" {
 		t.Errorf("changing a returned rate changed the table: %s", Decimal(again))
+	}
+}
+
+func TestParseAcceptsZeroAndTheCap(t *testing.T) {
+	tbl := mustParse(t, "  - {provider: p, model: m, input: 0, output: 10000}\n")
+	e, _ := tbl.Lookup("p", "m", time.Time{})
+	in, _ := e.Rate(Input)
+	out, _ := e.Rate(Output)
+	if Decimal(in) != "0" || Decimal(out) != "10000" {
+		t.Errorf("rates = %s, %s; want 0, 10000", Decimal(in), Decimal(out))
+	}
+}
+
+// Errors name the line or entry, never what the file wrote there.
+func TestParseErrorsDoNotQuoteTheFile(t *testing.T) {
+	const canary = "c4n4ry"
+	for name, doc := range map[string]string{
+		"currency":       "version: t\ncurrency: " + canary + "\nunit: per_1m_tokens\n",
+		"unit":           "version: t\ncurrency: USD\nunit: " + canary + "\n",
+		"price":          header + "  - {provider: p, model: m, input: " + canary + "}\n",
+		"effective_from": header + "  - {provider: p, model: m, input: 1, effective_from: " + canary + "}\n",
+		"no prices":      header + "  - {provider: p, model: " + canary + "}\n",
+		"duplicate":      header + "  - {provider: p, model: " + canary + ", input: 1}\n  - {provider: p, model: " + canary + ", input: 2}\n",
+	} {
+		_, err := Parse([]byte(doc))
+		if err == nil || strings.Contains(err.Error(), canary) {
+			t.Errorf("%s: err = %v, want an error without the file's text", name, err)
+		}
+	}
+}
+
+// An undated --prices entry is the user's price for every day, so it replaces the embedded
+// entries of that model, dated ones included; dated user entries layer by date.
+func TestMergeUndatedEntryReplacesAllEntriesOfItsModel(t *testing.T) {
+	base := mustParse(t, "  - {provider: p, model: m, input: 1}\n  - {provider: p, model: m, effective_from: 2026-06-01, input: 2}\n"+
+		"  - {provider: p, model: d, input: 1}\n  - {provider: p, model: d, effective_from: 2026-06-01, input: 2}\n")
+	over := mustParse(t, "  - {provider: p, model: m, input: 5}\n  - {provider: p, model: d, effective_from: 2026-09-01, input: 7}\n")
+
+	merged := base.Merge(over)
+
+	for _, tt := range []struct{ model, day, want string }{
+		{"m", "2026-01-01", "5"}, {"m", "2026-07-01", "5"},
+		{"d", "2026-01-01", "1"}, {"d", "2026-07-01", "2"}, {"d", "2026-10-01", "7"},
+	} {
+		e, ok := merged.Lookup("p", tt.model, date(tt.day))
+		if !ok {
+			t.Fatalf("%s on %s: not found", tt.model, tt.day)
+		}
+		if r, _ := e.Rate(Input); Decimal(r) != tt.want {
+			t.Errorf("%s on %s = %s, want %s", tt.model, tt.day, Decimal(r), tt.want)
+		}
 	}
 }

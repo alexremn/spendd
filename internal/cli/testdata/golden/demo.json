@@ -16,7 +16,7 @@
     ]
   },
   "pricing": {
-    "table_version": "2026-11-14",
+    "table_version": "2026-12-06",
     "currency": "USD",
     "unit": "per_1m_tokens"
   },
