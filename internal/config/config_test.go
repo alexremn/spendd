@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,8 +42,8 @@ func TestTeams(t *testing.T) {
 	})
 	t.Run("the pre-cardinalityd format is refused", func(t *testing.T) {
 		path := write(t, "teams.yaml", "version: 1\nteams:\n  - name: a\n    match:\n      - service.name: svc\n")
-		if _, err := Teams(path); err == nil || !strings.Contains(err.Error(), "teams") {
-			t.Errorf("err = %v, want it to name the unknown field", err)
+		if _, err := Teams(path); err == nil || !strings.Contains(err.Error(), "line 2: unknown key") {
+			t.Errorf("err = %v, want it to name the line of the unknown key", err)
 		}
 	})
 	t.Run("invalid file names its path", func(t *testing.T) {
@@ -131,5 +132,76 @@ func TestReadRefusesOversizedFiles(t *testing.T) {
 	}
 	if data, err := read(exact); err != nil || len(data) != maxFileBytes {
 		t.Errorf("a file of exactly the limit must be read: %d bytes, %v", len(data), err)
+	}
+}
+
+// Errors from loading a file name the file and the line, never what the file wrote there
+// or the Go types it is decoded into.
+func TestLoadErrorsDoNotQuoteTheFile(t *testing.T) {
+	const canary = "c4n4ry"
+	const prices = "version: t\ncurrency: USD\nunit: per_1m_tokens\n"
+	tests := []struct {
+		name, file, content, wantLine string
+		load                          func(path string) error
+	}{
+		{"teams: unknown key", "teams.yaml", "version: 1\n" + canary + ": 1\nrules: []\n", "line 2", loadTeams},
+		{"teams: not a mapping", "teams.yaml", canary + " not json\n", "line 1", loadTeams},
+		{"teams: rules not a list", "teams.yaml", "version: 1\nrules: " + canary + "\n", "line 2", loadTeams},
+		{"teams: version not an integer", "teams.yaml", "version: " + canary + "\nrules: []\n", "line 1", loadTeams},
+		{"teams: multi-line version", "teams.yaml", "version: |\n  a`b`" + canary + "\n  x\nrules: []\n", "line 1", loadTeams},
+		{"teams: rule not a mapping", "teams.yaml", "version: 1\nrules:\n  - |\n    ab\n    " + canary + "\n", "line 3", loadTeams},
+		{"teams: key set twice", "teams.yaml", "version: 1\nversion: 1\nrules: []\n", "line 2", loadTeams},
+		{"teams: match key without patterns", "teams.yaml", "version: 1\nrules:\n  - owner: a\n    match: {" + canary + ": []}\n", "", loadTeams},
+		{"teams: empty pattern", "teams.yaml", "version: 1\nrules:\n  - owner: a\n    match: {" + canary + ": [\"\"]}\n", "", loadTeams},
+		{"teams: match key twice", "teams.yaml", "version: 1\nrules:\n  - owner: a\n    match: {" + canary + ": [a], " + canary + ": [b]}\n", "line 4", loadTeams},
+		{"teams: unknown anchor", "teams.yaml", "version: 1\nrules: *" + canary + "\n", "unknown anchor", loadTeams},
+		{"teams: value holding the error's own words", "teams.yaml", "version: \"a` is not " + canary + "\"\nrules: []\n", "line 1", loadTeams},
+		{"teams: value holding a backtick and into", "teams.yaml", "version: \"a` into " + canary + "\"\nrules: []\n", "line 1", loadTeams},
+		{"teams: one-character anchor", "teams.yaml", "version: 1\nrules: *c\n", "unknown anchor", loadTeams},
+		{"prices: unknown key", "prices.yaml", prices + canary + ": 1\n", "line 4", loadPrices},
+		{"prices: models not a list", "prices.yaml", prices + "models: " + canary + "\n", "line 4", loadPrices},
+		{"prices: price", "prices.yaml", prices + "models:\n  - {provider: p, model: m, input: " + canary + "}\n", "line 5", loadPrices},
+		{"prices: currency", "prices.yaml", "version: t\ncurrency: " + canary + "\nunit: per_1m_tokens\n", "", loadPrices},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := write(t, tt.file, tt.content)
+
+			err := tt.load(path)
+
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			msg := err.Error()
+			for _, leak := range []string{canary, "attribution.", "pricing.", "strictyaml.", "[]", "map[", "'c'"} {
+				if strings.Contains(msg, leak) {
+					t.Errorf("err = %q, contains %q", msg, leak)
+				}
+			}
+			if !strings.Contains(msg, path) || !strings.Contains(msg, tt.wantLine) {
+				t.Errorf("err = %q, want it to name %s and %q", msg, path, tt.wantLine)
+			}
+		})
+	}
+}
+
+func loadTeams(path string) error {
+	_, err := Teams(path)
+	return err
+}
+
+func loadPrices(path string) error {
+	_, err := Prices(path)
+	return err
+}
+
+func TestPlainRemovesValuesThatHoldTheMessagesOwnWords(t *testing.T) {
+	for _, msg := range []string{
+		"line 1: cannot unmarshal !!str `a` is not c4n4ry` into int",
+		"line 1: cannot unmarshal !!str `a` into c4n4ry` into int",
+	} {
+		if got := plain(errors.New(msg)).Error(); strings.Contains(got, "c4n4ry") {
+			t.Errorf("plain(%q) = %q, still holds the value", msg, got)
+		}
 	}
 }
