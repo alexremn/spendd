@@ -10,7 +10,7 @@ from decimal import Decimal
 import pytest
 
 from driver.budget import Ledger, call_cost, usd
-from driver.run import CallFailed, load_plan, main, plan_jobs, services
+from driver.run import PARTIAL, CallFailed, load_plan, main, plan_jobs, services
 
 PLAN = load_plan()
 NOON = datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)
@@ -31,7 +31,7 @@ class Stub:
     """Every service, in process. Each /run is billed at its worst case the moment it arrives,
     failed or not, which is the most the provider could charge."""
 
-    def __init__(self, respond=None, delay=0.0, billed=Decimal(0)):
+    def __init__(self, respond=None, delay=0.0, billed=Decimal(0), gate=0):
         self.respond = respond or (lambda payload, calls: {"calls": calls})
         self.delay = delay
         self.lock = threading.Lock()
@@ -41,6 +41,9 @@ class Stub:
         self.runs = []
         self.timeouts = []
         self.free = []
+        # The first `gate` requests wait until that many are in flight at once, so a test of
+        # concurrency does not depend on thread timing.
+        self.gate = threading.Barrier(gate) if gate else None
 
     def __call__(self, method, service, path, payload=None, timeout=None):
         if path != "/run":
@@ -55,6 +58,12 @@ class Stub:
             self.peak_billed = max(self.peak_billed, self.billed)
             self.in_flight += 1
             self.peak_in_flight = max(self.peak_in_flight, self.in_flight)
+            gated = self.gate is not None and len(self.runs) <= self.gate.parties
+        if gated:
+            try:
+                self.gate.wait(timeout=10)
+            except threading.BrokenBarrierError:
+                pass  # fewer were ever in flight; the test's peak_in_flight assert says so
         time.sleep(self.delay)
         with self.lock:
             self.in_flight -= 1
@@ -140,16 +149,16 @@ def test_missing_ledger_without_paid_output_starts(tmp_path):
 
 def test_a_run_that_starts_nothing_still_leaves_its_ledger(tmp_path, capsys):
     stub = Stub()
-    assert run(["run", "--day", "1"], tmp_path, stub, cap="0") == 0
+    assert run(["run", "--day", "1"], tmp_path, stub, cap="0") == PARTIAL
     assert (tmp_path / "out" / "day1-summary.json").exists() and (tmp_path / "ledger.jsonl").exists()
-    assert run(["run", "--day", "1"], tmp_path, stub, cap="0") == 0
+    assert run(["run", "--day", "1"], tmp_path, stub, cap="0") == PARTIAL
     assert "is gone" not in capsys.readouterr().err
     assert stub.runs == []
 
 
 def test_cap_holds_with_max_usage_and_four_workers(tmp_path):
-    stub = Stub(delay=0.005)
-    assert run(["run", "--day", "1"], tmp_path, stub, cap="1") == 0
+    stub = Stub(delay=0.005, gate=4)
+    assert run(["run", "--day", "1"], tmp_path, stub, cap="1") == PARTIAL
     spent = ledger(tmp_path).spent()
     assert stub.peak_in_flight == 4
     assert stub.peak_billed <= Decimal(1)
@@ -178,22 +187,22 @@ def test_in_flight_reserves_count_against_the_cap(tmp_path):
     stub = Stub(delay=0.05)
     # Each job reserves $0.1662: two fit under $0.40; four in flight at once would not.
     assert main(["run", "--day", "1"], http=stub, now=lambda: NOON, env={"LAB_BUDGET_USD": "0.4"},
-                work=tmp_path, plan_path=plan) == 0
+                work=tmp_path, plan_path=plan) == PARTIAL
     assert len(stub.runs) == 2 and stub.peak_in_flight == 2
     assert stub.peak_billed == Decimal("0.3324")
 
 
 def test_cap_holds_across_restarts(tmp_path):
     first = Stub(delay=0.002)
-    assert run(["run", "--day", "1"], tmp_path, first, cap="0.5") == 0
+    assert run(["run", "--day", "1"], tmp_path, first, cap="0.5") == PARTIAL
     second = Stub(delay=0.002, billed=first.billed)
-    assert run(["run", "--day", "1"], tmp_path, second, cap="1") == 0
+    assert run(["run", "--day", "1"], tmp_path, second, cap="1") == PARTIAL
     assert second.peak_billed <= Decimal(1)
     assert ledger(tmp_path).spent() == second.billed <= Decimal(1)
     seqs = [{p["seq"] for p in s.runs} for s in (first, second)]
     assert seqs[0] and seqs[1] and not seqs[0] & seqs[1], "a resumed day must not repeat done jobs"
     third = Stub()
-    assert run(["run", "--day", "1"], tmp_path, third, cap="0.5") == 0
+    assert run(["run", "--day", "1"], tmp_path, third, cap="0.5") == PARTIAL
     assert third.runs == []
 
 
@@ -205,7 +214,7 @@ def test_driver_killed_mid_request_still_counts(tmp_path):
                                 "attempt": f"dead{j.seq}", "reserve_usd": str(j.reserve)}) + "\n")
     killed = sum(j.reserve for j in jobs[:4])
     stub = Stub(billed=killed)
-    assert run(["run", "--day", "1"], tmp_path, stub, cap="0.8") == 0
+    assert run(["run", "--day", "1"], tmp_path, stub, cap="0.8") == PARTIAL
     assert stub.peak_billed <= Decimal("0.8")
     assert ledger(tmp_path).spent() == stub.billed
 
@@ -228,7 +237,7 @@ def fail(payload, calls):
 
 def test_failed_attempts_hold_their_reserve(tmp_path):
     stub = Stub(respond=fail_every_third_first_attempt())
-    assert run(["run", "--day", "1"], tmp_path, stub, cap="0.6") == 0
+    assert run(["run", "--day", "1"], tmp_path, stub, cap="0.6") == PARTIAL
     records = ledger(tmp_path).records
     unconfirmed = [r for r in records if r["type"] == "unconfirmed"]
     assert unconfirmed
@@ -247,11 +256,11 @@ def test_unconfirmed_spend_still_counts_after_a_restart(tmp_path):
     assert held > 0
     first = plan_jobs(PLAN, "day1")[0]
     blocked = Stub()
-    assert run(["run", "--day", "1"], tmp_path, blocked, cap=usd(held + first.reserve - Decimal("0.0000001"))) == 0
+    assert run(["run", "--day", "1"], tmp_path, blocked, cap=usd(held + first.reserve - Decimal("0.0000001"))) == PARTIAL
     assert blocked.runs == []
     assert summary(tmp_path, "day1")["outcome"].startswith("stopped at the cap")
     fits = Stub(delay=0.01)
-    assert run(["run", "--day", "1"], tmp_path, fits, cap=usd(held + first.reserve)) == 0
+    assert run(["run", "--day", "1"], tmp_path, fits, cap=usd(held + first.reserve)) == PARTIAL
     assert [p["seq"] for p in fits.runs] == [first.seq]
 
 
@@ -336,8 +345,8 @@ def test_accounting_matches_after_reload_when_jobs_cost_less_than_reserved(tmp_p
         for c in calls:
             c["usage"]["output_tokens"] //= 2
         return {"calls": calls}
-    stub = Stub(respond=half, delay=0.003)
-    assert run(["run", "--day", "1"], tmp_path, stub, cap="1") == 0
+    stub = Stub(respond=half, delay=0.003, gate=4)
+    assert run(["run", "--day", "1"], tmp_path, stub, cap="1") == PARTIAL
     records = ledger(tmp_path).records
     spent = ledger(tmp_path).spent()
     assert spent == sum(Decimal(r["cost_usd"]) for r in records if r["type"] == "call") <= Decimal(1)
@@ -375,11 +384,11 @@ def test_refuses_near_midnight_without_any_request(tmp_path):
     assert not (tmp_path / "ledger.jsonl").exists()
 
 
-def test_stops_when_the_clock_reaches_the_margin(tmp_path):
+def test_stops_when_the_clock_reaches_the_margin(tmp_path, capsys):
     ticks = iter([NOON] * 200)
     late = datetime(2026, 11, 14, 23, 16, tzinfo=timezone.utc)
     stub = Stub()
-    assert main(["run", "--day", "1"], http=stub, now=lambda: next(ticks, late), env={}, work=tmp_path) == 0
+    assert main(["run", "--day", "1"], http=stub, now=lambda: next(ticks, late), env={}, work=tmp_path) == PARTIAL
     assert 0 < len(stub.runs) < 1430
     assert "within 45 minutes of UTC midnight" in summary(tmp_path, "day1")["outcome"]
     records = ledger(tmp_path).records
@@ -387,19 +396,23 @@ def test_stops_when_the_clock_reaches_the_margin(tmp_path):
     assert len(reserves) == len(stub.runs)
     closed = {r["attempt"] for r in records if r["type"] in ("done", "unconfirmed")}
     assert {r["attempt"] for r in reserves} == closed, "every started job was settled"
+    err = capsys.readouterr().err
+    assert "day1: partial (stopped: within 45 minutes of UTC midnight" in err and "Partial runs" in err
 
 
 def test_day_dates(tmp_path):
     assert run(["preflight"], tmp_path, Stub()) == 0
     day1 = Stub()
-    assert run(["run", "--day", "1"], tmp_path, day1, cap="0.5") == 0
+    assert run(["run", "--day", "1"], tmp_path, day1, cap="0.5") == PARTIAL
     assert day1.runs, "preflight on the same date does not block day 1"
+    (tmp_path / "bill").mkdir()
+    (tmp_path / "bill" / "day1.ok").touch()
     stub = Stub()
     assert run(["run", "--day", "2"], tmp_path, stub) == 2, "day 2 on day 1's date"
     tomorrow = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc)
     assert run(["run", "--day", "1"], tmp_path, stub, now=tomorrow) == 2, "day 1 continued on another date"
     assert stub.runs == []
-    assert run(["run", "--day", "2"], tmp_path, stub, cap="0.8", now=tomorrow) == 0
+    assert run(["run", "--day", "2"], tmp_path, stub, cap="0.8", now=tomorrow) == PARTIAL
     assert stub.runs
     assert run(["run", "--day", "4"], tmp_path, Stub(), now=tomorrow) == 2
 
@@ -494,7 +507,7 @@ def test_preflight_names_a_service_with_no_reply_at_all(tmp_path, capsys):
 
 
 def test_run_only_reports_echo_counts(tmp_path, capsys):
-    assert run(["run", "--day", "1"], tmp_path, Stub(respond=silence(*services(PLAN))), cap="0.3") == 0
+    assert run(["run", "--day", "1"], tmp_path, Stub(respond=silence(*services(PLAN))), cap="0.3") == PARTIAL
     out = capsys.readouterr()
     assert "day1: echoed replies invoice-summarizer 0/" in out.out
     assert "no echoed reply" not in out.err
@@ -507,3 +520,25 @@ def test_selftest_is_free(tmp_path):
     assert stub.runs == []
     for name in services(PLAN):
         assert [p for m, s, p in stub.free if s == name] == ["/healthz", "/selftest", "/flush"]
+
+
+def test_stop_at_the_cap_exits_partial_with_a_reason(tmp_path, capsys):
+    assert run(["run", "--day", "1"], tmp_path, Stub(), cap="0.2") == PARTIAL
+    err = capsys.readouterr().err
+    assert "day1: partial (stopped at the cap:" in err and "Partial runs" in err
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_later_day_waits_for_the_previous_days_bill(tmp_path, capsys, dry_run):
+    tomorrow = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc)
+    stub = Stub()
+    argv = ["run", "--day", "2"] + (["--dry-run"] if dry_run else [])
+    assert run(argv, tmp_path, stub, cap="0.3", now=tomorrow) == 2
+    text = capsys.readouterr()
+    assert "bill/day1.ok is missing" in text.out + text.err and "lab-bill" in text.out + text.err
+    assert stub.runs == [] and stub.free == []
+    (tmp_path / "bill").mkdir()
+    (tmp_path / "bill" / "day1.ok").touch()
+    assert run(argv, tmp_path, stub, cap="0.3", now=tomorrow) == (0 if dry_run else PARTIAL)
+    assert bool(stub.runs) is not dry_run
+    assert run(["run", "--day", "3", "--dry-run"], tmp_path, Stub(), now=tomorrow) == 2, "day 3 needs day2.ok"

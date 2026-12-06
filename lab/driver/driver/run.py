@@ -25,6 +25,7 @@ from driver.budget import (
     Refused,
     call_cost,
     cap_from_env,
+    check_bill,
     check_call,
     check_clock,
     check_day,
@@ -45,6 +46,9 @@ FREE_TIMEOUT_S = 30
 HEALTHY_WITHIN_S = 60
 MAX_CONSECUTIVE_FAILURES = 5
 PROGRESS_EVERY = 100
+# Exit status of a run that stopped before its last job (cap or midnight margin); 1 is a failure,
+# 2 a refusal. See "Partial runs" in lab/PLAN.md.
+PARTIAL = 3
 
 
 class CallFailed(Exception):
@@ -402,6 +406,7 @@ def traffic(args, plan, http, now, env, work):
         check_clock(started_at)
         if run != "preflight":
             check_day(ledger.records, run, started_at.date().isoformat())
+            check_bill(work, args.day)
     except Refused as e:
         refusal = e
     if args.dry_run:
@@ -409,7 +414,7 @@ def traffic(args, plan, http, now, env, work):
         return 2 if refusal else 0
     if refusal:
         raise refusal
-    (work / "ledger.jsonl").touch()  # so a summary is never written without a ledger beside it
+    ledger.create()  # so a summary is never written without a ledger beside it
     names = services(plan)
     wait_healthy(names, http)
     runner = Runner(run, plan["prices"], ledger, cap, http, now)
@@ -418,6 +423,8 @@ def traffic(args, plan, http, now, env, work):
     try:
         runner.execute(jobs)
         outcome = runner.stopped or "completed"
+        if runner.stopped:
+            status = PARTIAL
     except Abort as e:
         outcome = f"aborted: {e}"
         status = 1
@@ -436,6 +443,8 @@ def traffic(args, plan, http, now, env, work):
     echo = summary["echo_by_service"]
     print(f"{run}: echoed replies " + ", ".join(
         f"{name} {c['echoed']}/{c['replies']}" for name, c in echo.items()))
+    if runner.stopped:
+        print(f"{run}: partial ({runner.stopped}); see 'Partial runs' in lab/PLAN.md", file=sys.stderr)
     silent = [name for name, c in echo.items() if c["echoed"] == 0]
     if run == "preflight" and silent:
         print(f"preflight: no echoed reply from {', '.join(silent)}; the completion-side leak "

@@ -142,6 +142,17 @@ class Ledger:
                 except json.JSONDecodeError:
                     raise Abort(f"{path} line {n} is not JSON; fix the ledger by hand") from None
 
+    def create(self):
+        """Makes the file exist, its directory entry synced too, so a crash cannot lose it."""
+        if os.path.exists(self.path):
+            return
+        open(self.path, "a").close()
+        fd = os.open(os.path.dirname(self.path) or ".", os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
     def append(self, record):
         with open(self.path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, sort_keys=True) + "\n")
@@ -195,6 +206,15 @@ def check_clock(now):
     midnight = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), now.tzinfo)
     if midnight - now <= MIDNIGHT_MARGIN:
         raise Refused("within 45 minutes of UTC midnight")
+
+
+def check_bill(work, day):
+    """The price list is only checked by a bill, so day n waits for day n-1's (lab/PLAN.md)."""
+    ok = work / "bill" / f"day{day - 1}.ok"
+    if day > 1 and not ok.exists():
+        raise Refused(f"bill/day{day - 1}.ok is missing: day {day} waits until the day {day - 1} bill is within 20% "
+                      "of the ledger. lab-bill will write it after that comparison; until it exists, write it "
+                      f"by hand once you have checked the bill: mkdir -p lab/.work/bill && touch lab/.work/bill/day{day - 1}.ok")
 
 
 def check_day(records, run, today):

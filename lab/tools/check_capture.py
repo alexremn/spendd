@@ -1,7 +1,8 @@
 """Fail if any file under the given paths holds a lab canary or an Anthropic key prefix.
 
 Prints file, line and canary id only: never the line, never anything shaped like a key.
-Exit codes: 0 clean, 1 found something, 2 nothing to scan or unreadable.
+Exit codes: 0 clean, 1 found something (even if something else was wrong too), 2 nothing to scan
+or unreadable.
 """
 
 import argparse
@@ -40,6 +41,8 @@ def main(argv):
     parser.add_argument("paths", nargs="+", help="files or directories to scan, recursively")
     parser.add_argument("--require", action="append", default=[], metavar="FILE",
                         help="must exist and be non-empty, so a run's own output cannot be missing")
+    parser.add_argument("--optional", action="append", default=[], metavar="PATH",
+                        help="scanned like the paths, but may be missing or empty")
     try:
         args = parser.parse_args(argv)
     except SystemExit:
@@ -51,11 +54,13 @@ def main(argv):
         if not required.is_file() or required.stat().st_size == 0:
             print(f"required but missing or empty: {required}", file=sys.stderr)
             problems += 1
-    for arg in args.paths:
+    optional = set(args.optional)
+    for arg in args.paths + args.optional:
         root = Path(arg)
         if not root.exists():
-            print(f"missing: {root}", file=sys.stderr)
-            problems += 1
+            if arg not in optional:
+                print(f"missing: {root}", file=sys.stderr)
+                problems += 1
             continue
         size = 0
         for path in files(root):
@@ -68,13 +73,13 @@ def main(argv):
             except OSError as e:
                 print(f"unreadable: {path} ({type(e).__name__})", file=sys.stderr)
                 problems += 1
-        if size == 0:
+        if size == 0 and arg not in optional:
             print(f"nothing to scan under {root}", file=sys.stderr)
             problems += 1
     print(f"scanned {scanned} files: {findings} findings, {problems} problems")
-    if problems:
-        return 2
-    return 1 if findings else 0
+    if findings:
+        return 1
+    return 2 if problems else 0
 
 
 if __name__ == "__main__":

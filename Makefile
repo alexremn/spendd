@@ -139,6 +139,19 @@ LAB_DOWN           := $(LAB_COMPOSE) --profile tools down -v --remove-orphans
 LAB_RUN_TOOL       := $(LAB_COMPOSE) --profile tools run --rm --build
 LAB_SELFTEST_TRACES := lab/.work/capture/selftest/traces.jsonl
 LAB_CHECK_FAILED   := lab/.work/check-failed
+# One stack at a time on this host: the targets that bring the stack up take this lock first, so
+# a second one refuses instead of tearing down the first one's stack. Released after the stack is
+# down; a stack that would not come down keeps it.
+LAB_LOCK           := lab/.work/run.lock
+LAB_LOCK_SH = mkdir -p lab/.work && mkdir $(LAB_LOCK) 2>/dev/null || { \
+	echo "refusing: $(LAB_LOCK) exists, so another lab-selftest, lab-preflight or lab-run holds the stack; if none is running (a killed one leaves it), make lab-down and rmdir $(LAB_LOCK)"; \
+	exit 2; }
+# Shell function: run the driver with its output also appended to the run's log, which lab-check
+# scans; returns the driver's exit status.
+LAB_DRIVE_SH = drive() { \
+	st=$$(mktemp); mkdir -p lab/.work/logs; \
+	{ "$$@" 2>&1; echo $$? > "$$st"; } | tee -ai "lab/.work/logs/$$LAB_RUN.log"; \
+	s=$$(cat "$$st"); rm -f "$$st"; return "$${s:-1}"; }
 # Shell text for lab-check, shared with the paid targets (inlined, not a recursive make, because
 # make runs lines holding $(MAKE) even under -n). It scans everything under lab/.work; with
 # $$for_run set it also requires that run's own capture and log, so other runs' files cannot make
@@ -147,7 +160,7 @@ LAB_CHECK_FAILED   := lab/.work/check-failed
 LAB_CHECK_SH = $(LAB_COMPOSE) --profile tools build -q tools && \
 	docker run --rm -v "$(CURDIR)/lab/.work":/work:ro spendd-lab-tools python check_capture.py \
 		$${for_run:+--require /work/capture/$$for_run/traces.jsonl --require /work/logs/$$for_run.log} \
-		/work/capture /work/ledger.jsonl /work/logs /work/out || { \
+		/work/capture /work/ledger.jsonl /work/logs /work/out --optional /work/bill || { \
 		s=$$?; \
 		echo "lab-check failed (exit $$s) at $$(date -u +%Y-%m-%dT%H:%M:%SZ)$${for_run:+ after $$for_run}. Its output names the files; delete this file once the cause is fixed." > $(LAB_CHECK_FAILED); \
 		echo "lab-check failed: wrote $(LAB_CHECK_FAILED); lab-preflight and lab-run refuse to start until it is deleted"; \
@@ -166,17 +179,21 @@ lab-run: LAB_DRIVER_ARGS = run --day $(DAY)
 lab-build: ## build every lab image: services, driver and tools
 	$(LAB_COMPOSE) --profile tools build
 
-lab-test: ## free: driver, budget and capture-check tests, compose and Collector config validation
-	$(LAB_COMPOSE) --profile tools build driver tools
+lab-test: ## free: driver, budget, capture-check and service-shell tests, compose and Collector config validation
+	$(LAB_COMPOSE) --profile tools build driver tools invoice-summarizer
 	docker run --rm -v "$(CURDIR)":/repo:ro spendd-lab-driver python -m pytest -q -p no:cacheprovider tests
 	docker run --rm spendd-lab-tools python -m pytest -q -p no:cacheprovider tests
+	docker run --rm --network none spendd-lab-invoice-summarizer python -m unittest common.test_shell
 	$(LAB_COMPOSE) --profile tools config --quiet
 	@status=0; $(LAB_COMPOSE) run --rm --no-deps collector validate --config=/etc/otelcol-contrib/config.yaml || status=$$?; \
 	rmdir lab/.work/capture/none 2>/dev/null; exit $$status
 
-# The Collector appends, so only spans written by this run count.
+# The Collector appends, so only spans written by this run count. The keys are set empty here,
+# which wins over lab/.env in Compose, so the self-test stack never holds a key.
+lab-selftest: export SPENDD_LAB_API_KEY =
+lab-selftest: export SPENDD_LAB_ADMIN_KEY =
 lab-selftest: ## free: every model service's lab.selftest span must reach the capture
-	@set -eu; trap '$(LAB_DOWN)' EXIT; trap 'exit 130' INT TERM; \
+	@set -eu; $(LAB_LOCK_SH); trap '$(LAB_DOWN) && rmdir $(LAB_LOCK)' EXIT; trap 'exit 130' INT TERM; \
 	before=$$(cat $(LAB_SELFTEST_TRACES) 2>/dev/null | wc -l); \
 	$(LAB_COMPOSE) up -d --build --wait; \
 	$(LAB_RUN_TOOL) driver python -m driver selftest; \
@@ -188,16 +205,20 @@ lab-selftest: ## free: every model service's lab.selftest span must reach the ca
 	echo "lab-selftest: a lab.selftest span from each of the six model services"
 
 # Paid. Nothing starts while a lab-check failure is unresolved, without lab/.env, or when the
-# driver's own guards refuse (checked first by a dry run, which makes no request). Once the
-# stack is up, every exit, Ctrl-C, SIGTERM and SIGHUP included, runs in this order: stop the
-# model services and the gateway, stop the Collector, save the logs, lab-check for this run,
-# tear down. Further signals are ignored meanwhile, and the first failure is the exit status.
+# driver's own guards refuse (checked first by a dry run, which makes no request), or while
+# another target holds $(LAB_LOCK). The driver's output goes to the terminal and the run's log.
+# Once the lock is held, every exit, Ctrl-C, SIGTERM and SIGHUP included, runs in this order: stop
+# the model services and the gateway, stop the Collector, save the logs, lab-check for this run,
+# tear down, release the lock. Further signals are ignored meanwhile, and the first failure is the
+# exit status (3 from the driver: the run stopped early and is partial, see lab/PLAN.md).
 lab-preflight lab-run: ## paid: preflight, or one day of traffic with DAY=n; then lab-check
 	@set -u; \
 	if [ "$@" = lab-run ]; then case "$(DAY)" in ''|0*|*[!0-9]*) echo "usage: make lab-run DAY=n, n a positive integer without leading zeros"; exit 2;; esac; fi; \
 	if [ -e $(LAB_CHECK_FAILED) ]; then echo "refusing: $(LAB_CHECK_FAILED) exists, so an earlier lab-check failed; read it, fix the cause, then delete it"; exit 2; fi; \
 	test -f lab/.env || { echo "lab/.env is missing: copy lab/.env.example to lab/.env and fill it in"; exit 2; }; \
-	$(LAB_RUN_TOOL) -e LAB_BUDGET_USD driver python -m driver $(LAB_DRIVER_ARGS) --dry-run || exit $$?; \
+	$(LAB_DRIVE_SH); \
+	drive $(LAB_RUN_TOOL) -T -e LAB_BUDGET_USD driver python -m driver $(LAB_DRIVER_ARGS) --dry-run || exit $$?; \
+	$(LAB_LOCK_SH); \
 	fail=0; step() { "$$@" || { s=$$?; [ $$fail -ne 0 ] || fail=$$s; }; }; \
 	finish() { \
 		trap '' INT TERM HUP; trap - EXIT; \
@@ -205,8 +226,8 @@ lab-preflight lab-run: ## paid: preflight, or one day of traffic with DAY=n; the
 		step $(LAB_COMPOSE) stop collector; \
 		mkdir -p lab/.work/logs; \
 		step $(LAB_COMPOSE) logs --no-color >> "lab/.work/logs/$$LAB_RUN.log"; \
-		( for_run=$$LAB_RUN; $(LAB_CHECK_SH) ) || { s=$$?; [ $$fail -ne 0 ] || fail=$$s; }; \
-		step $(LAB_DOWN); \
+		( for_run=$$LAB_RUN; $(LAB_CHECK_SH) ) || { s=$$?; [ $$fail -ne 0 ] && [ $$fail -ne 3 ] || fail=$$s; }; \
+		if $(LAB_DOWN); then rmdir $(LAB_LOCK); else s=$$?; [ $$fail -ne 0 ] || fail=$$s; fi; \
 		exit $$fail; \
 	}; \
 	trap finish EXIT; \
@@ -214,7 +235,7 @@ lab-preflight lab-run: ## paid: preflight, or one day of traffic with DAY=n; the
 	trap '[ $$fail -ne 0 ] || fail=143; exit' TERM; \
 	trap '[ $$fail -ne 0 ] || fail=129; exit' HUP; \
 	step $(LAB_COMPOSE) up -d --build --wait; \
-	[ $$fail -ne 0 ] || step $(LAB_RUN_TOOL) -e LAB_BUDGET_USD driver python -m driver $(LAB_DRIVER_ARGS)
+	[ $$fail -ne 0 ] || step drive $(LAB_RUN_TOOL) -T -e LAB_BUDGET_USD driver python -m driver $(LAB_DRIVER_ARGS)
 
 lab-check: ## free: canary and key scan over capture, ledger, logs and driver output
 	@for_run="$(LAB_CHECK_FOR)"; $(LAB_CHECK_SH)

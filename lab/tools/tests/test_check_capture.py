@@ -64,3 +64,19 @@ def test_required_run_files_must_exist_and_be_non_empty(tmp_path, capsys):
     assert f"required but missing or empty: {this}" in capsys.readouterr().err
     this.write_text('{"resourceSpans": []}\n')
     assert main(scan + ["--require", str(this), "--require", str(log)]) == 0
+
+
+def test_a_finding_outranks_a_problem(tmp_path):
+    (tmp_path / "leak.log").write_text("x SPENDD-CANARY-0a1b2c3d4e5f6071\n")
+    assert main([str(tmp_path / "leak.log"), str(tmp_path / "nope")]) == 1
+
+
+def test_optional_paths_are_scanned_when_present_and_may_be_missing_or_empty(tmp_path):
+    (tmp_path / "ledger.jsonl").write_text('{"type": "done"}\n')
+    bill = tmp_path / "bill"
+    scan = [str(tmp_path / "ledger.jsonl"), "--optional", str(bill)]
+    assert main(scan) == 0, "missing"
+    bill.mkdir()
+    assert main(scan) == 0, "empty"
+    (bill / "cost.json").write_text('{"note": "SPENDD-CANARY-0a1b2c3d4e5f6071"}\n')
+    assert main(scan) == 1

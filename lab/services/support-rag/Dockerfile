@@ -3,7 +3,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 RUN useradd --uid 10001 --create-home lab
 WORKDIR /app
 COPY support-rag/requirements.lock .
-RUN pip install --no-cache-dir --no-deps -r requirements.lock && pip check
+RUN pip install --no-cache-dir --no-deps --require-hashes -r requirements.lock && pip check
 COPY common common
 COPY support-rag/app.py .
 USER lab

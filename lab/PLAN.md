@@ -12,7 +12,10 @@ read from source but not yet run, and the preflight run settles it for a few cen
 - **Days:** traffic on three separate UTC dates, then up to a day for the bill to settle.
 - **Keys:** read only from `lab/.env` (gitignored). `SPENDD_LAB_API_KEY` goes to the services,
   `SPENDD_LAB_ADMIN_KEY` only to the bill fetcher. Neither is printed, logged or committed.
-- **Outbound traffic:** `api.anthropic.com` only. Telemetry stays on the machine.
+- **Outbound traffic:** not restricted. The containers sit on an ordinary Compose network with
+  internet access; by configuration the services and the gateway call only `api.anthropic.com`,
+  but no proxy or firewall enforces it. Telemetry goes only to the Collector, which writes files
+  on the machine. Building the images also fetches packages from PyPI and images from registries.
 
 ## Services
 
@@ -32,7 +35,8 @@ each isolates one hazard.
 Common to all Python services: Python 3.13 (`python:3.13-slim`, pinned by digest), `opentelemetry-sdk`
 and `opentelemetry-exporter-otlp-proto-http` 1.45.2, OTLP/HTTP to the Collector. `legacy-batch` is
 the exception at 1.43.0: OpenLLMetry 0.47.5 imports a module that 1.44.0 removed. Each image is
-built from a committed lock file generated from these top-level pins.
+built from a committed lock file generated from these top-level pins by `pip-compile
+--generate-hashes`, and installed with `--require-hashes`, so a changed package fails the build.
 
 Thinking is on by default on both models and counts against `max_tokens`. The single-call
 services ask for low effort and get `max_tokens` 512 so that a reply survives it; the agent asks
@@ -108,7 +112,9 @@ The driver is the only thing that starts work, and it counts from the usage each
 - The reserve is written to the ledger before the request. A job that fails, or a reserve left
   open by a killed driver, may still have been billed, so its full reserve counts against the
   cap from then on.
-- One retry per job; five consecutive failures abort the run. Only one driver runs at a time.
+- One retry per job; five consecutive failures abort the run. Only one driver runs at a time, and
+  only one stack: `lab-selftest`, `lab-preflight` and `lab-run` take `lab/.work/run.lock` before
+  the stack comes up, refuse while another holds it, and release it once their stack is down.
 - Every provider client makes one attempt per call: SDK and gateway retries are off, with a
   120-second timeout. A retry the driver cannot see would be spend it cannot count.
 - The services reject `max_tokens` above 1,024 and `max_turns` above 5 whoever asks.
@@ -118,11 +124,32 @@ The driver is the only thing that starts work, and it counts from the usage each
 What the driver cannot check is the price list it multiplies by. The two models' prices were
 read from Anthropic's pricing page and the SDK reference on 2026-11-14 and are tested against
 spendd's own table. The first bill is the real check: day 2 does not start until the day 1 bill
-is within 20% of the ledger.
+is within 20% of the ledger. The driver enforces the wait: `run --day n` for n > 1, dry run
+included, refuses unless `lab/.work/bill/day{n-1}.ok` exists. `make lab-bill` will write that file
+after the 20% comparison; until it is built, you write it by hand
+(`mkdir -p lab/.work/bill && touch lab/.work/bill/day1.ok`) after checking the bill against the ledger.
+
 - The driver refuses to start within 45 minutes of UTC midnight, and refuses a `DAY` whose UTC
   date another day already used.
 
 Recommended second lock, yours to set: a $15 spend limit on the lab workspace in the Console.
+
+### Partial runs
+
+A run that stops before its last job exits 3 and says it is partial: the next job's reserve no
+longer fits under the cap, or the clock reached the margin before UTC midnight. Every job it
+started is settled and recorded, so the ledger is exact for what ran; only the jobs never started
+are missing. A lab-check failure in the same run wins: the exit status is then lab-check's.
+
+- Stopped at a cap lowered with `LAB_BUDGET_USD`: raise it (at most $15) and run the same `DAY`
+  again on the same UTC date; done jobs are skipped.
+- Stopped at the $15 cap or at the midnight margin: the day stays partial. It cannot be finished
+  on a later date (a day's traffic sits on one UTC date), so don't try. Check its bill as for any
+  day, write its `.ok`, and go on to the next day.
+- Comparisons treat a partial day like a full one: ledger, spendd and bill are compared per UTC
+  date and model over the calls that were made, so a missing tail changes volume, not agreement.
+  Only the day-multiplier check weakens: for a partial day, compare a date's volume with the
+  ledger's call count for that day, not with the plan's multiplier.
 
 ## Privacy and keys
 
@@ -135,10 +162,11 @@ Recommended second lock, yours to set: a $15 spend limit on the lab workspace in
   `SPENDD-CANARY-…` string, so a truncated fragment still matches. The model is asked to put a
   marker at the start and the end of its reply.
 - `make lab-check` fails if any canary, or any `sk-ant-` string, appears in the capture (traces,
-  metrics and logs), the ledger, the container logs or the output directory, or if the run's own
-  trace file or log is missing or empty. It runs after preflight and after every day, also when
-  the run was interrupted. A failure leaves a marker that blocks every later paid run until you
-  have looked and removed it.
+  metrics and logs), the ledger, the container logs, the driver's own output (saved to the run's
+  log), the output directory or the bill directory (once it exists), or if the run's own trace
+  file or log is missing or empty. A leak is reported as a leak even when something else is wrong
+  too. It runs after preflight and after every day, also when the run was interrupted. A failure
+  leaves a marker that blocks every later paid run until you have looked and removed it.
 - Limits of the check: it matches plain bytes, so text inside a base64 attribute value would not
   match; and reply text is only recognisable by its marker.
 - A reply that never contained its canary proves nothing about leaked completions, so each
@@ -146,7 +174,8 @@ Recommended second lock, yours to set: a $15 spend limit on the lab workspace in
   no echoed reply.
 - Each container gets one key at most: the gateway and the five services that call Anthropic
   directly get the API key, the bill tool the admin key, and `search-api`, the driver and the
-  Collector none. No container mounts the repository.
+  Collector none. `lab-selftest` sets both keys empty, so its stack holds none even when
+  `lab/.env` exists. No container mounts the repository.
 - The gateway uses LiteLLM's bundled price list; by default it would fetch one from GitHub at
   startup.
 - Raw captures, bills and the ledger stay in `lab/.work/` (gitignored). Only sanitized fixtures
@@ -244,7 +273,7 @@ lab/
   collector/config.yaml
   driver/                 plan.yaml, driver, ledger and budget, tests
   tools/                  capture check, bill fetch, comparison, fixture sanitizer
-  .work/                  gitignored: capture/, bill/, ledger.jsonl, out/
+  .work/                  gitignored: capture/, bill/, logs/, ledger.jsonl, out/, run.lock
 ```
 
 ## Targets and schedule
@@ -252,19 +281,21 @@ lab/
 | Target | Paid | What it does |
 |---|---|---|
 | `make lab-build` | no | Build images from the lock files. |
-| `make lab-test` | no | Driver and budget unit tests, compose and Collector config validation. |
+| `make lab-test` | no | Driver, budget, capture-check and service-shell unit tests (the shell's 1,024 / 5 ceilings run in a service image without network), compose and Collector config validation. |
 | `make lab-selftest` | no | Stack up, one non-model span per service through the Collector into the capture, stack down. Needs no key. |
 | `make lab-preflight` | yes, cents | One call per scenario and model, then `lab-check` and a first `analyze`. |
 | `make lab-run DAY=n` | yes | The day's traffic under the cap, then `lab-check`. |
 | `make lab-check` | no | Canary and key scan over capture, ledger, logs and output. |
-| `make lab-bill` | no | One poll of the three billing endpoints. |
+| `make lab-bill` | no | One poll of the three billing endpoints; once a day's bill is within 20% of the ledger, writes `bill/day{n}.ok`, which day n+1 needs. |
 | `make lab-reconcile` | no | spendd in three modes against ledger and bill; writes the aggregates. |
 | `make lab-down` | no | Stop and remove the stack. |
 
 1. On OK: preflight, fix wiring, day 1. Then build `lab-bill`, `lab-reconcile` and the
    `anthropic-analytics-cost` format against the first real responses.
-2. Day 2 on a later UTC date, once the day 1 bill has arrived and agrees with the ledger. The
-   bill usually lands within 4 hours and can take 24, so day 2 may slip a day. Then day 3.
+2. Day 2 on a later UTC date, once the day 1 bill has arrived and agrees with the ledger. Until
+   `lab-bill` exists, write `lab/.work/bill/day1.ok` by hand after checking; the driver refuses
+   day 2 without it, and day 3 without `day2.ok`. The bill usually lands within 4 hours and can
+   take 24, so day 2 may slip a day. Then day 3.
 3. Bill polls after each day; reconcile once day 3 is covered by `data_refreshed_at`.
 4. Fixes with fixtures from the real capture, then `docs/VALIDATION.md` and the NEXT.md verdict.
 
