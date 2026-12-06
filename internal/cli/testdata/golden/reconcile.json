@@ -22,6 +22,7 @@
     "over_attributed_usd": "0",
     "coverage": "0.5427",
     "credits_usd": "0",
+    "credit_attributed_usd": "0",
     "other_usd": "0.03",
     "out_of_scope_usd": "0.294",
     "unpriced_tokens": 0

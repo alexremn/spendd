@@ -22,8 +22,11 @@ const (
 	OverAttributed  Status = "over_attributed"  // telemetry claims more than was billed
 	NoTelemetry     Status = "no_telemetry"     // billed, no telemetry at all
 	Unpriced        Status = "unpriced"         // billed, telemetry seen, but none of it has a price
-	NotBilled       Status = "not_billed"       // telemetry, nothing billed
-	Credit          Status = "credit"           // net billed amount is negative: a credit or refund, not usage
+	// PartiallyUnpriced is billed and within the tolerance of billed, but some telemetry
+	// tokens have no price: their cost is missing, so the match is not shown to hold.
+	PartiallyUnpriced Status = "partially_unpriced"
+	NotBilled         Status = "not_billed" // telemetry, nothing billed
+	Credit            Status = "credit"     // net billed amount is negative: a credit or refund, not usage
 )
 
 // tolerancePercent is how far attributed may be from billed, as a share of billed, and still
@@ -38,6 +41,8 @@ type Row struct {
 	Coverage                         *big.Rat // Attributed ÷ Billed; nil unless Billed is positive
 	UnpricedTokens                   int64    // telemetry tokens for this key that had no price
 	Status                           Status
+	telemetry                        bool // in-scope telemetry was seen for this key, priced or not
+	charged                          bool // the bill has a line with a non-zero cost for this key
 }
 
 // Other is billed cost that cannot be attributed to tokens of a model.
@@ -58,6 +63,7 @@ type Report struct {
 	OverAttributed     *big.Rat // Σ max(Attributed − Billed, 0)
 	Coverage           *big.Rat // (Billed − Unattributed) ÷ Billed, the share of the bill telemetry explains; nil when Billed is zero
 	Credits            *big.Rat // Σ Billed of credit rows; negative
+	CreditAttributed   *big.Rat // Σ Attributed of credit rows: telemetry cost the totals above leave out
 	Other              []Other  // aggregated by day, provider, kind; sorted
 	OtherTotal         *big.Rat
 	OutOfScope         *big.Rat // priced telemetry cost on days or providers the export does not cover
@@ -80,6 +86,7 @@ func Run(res *analyze.Result, exp *Export) *Report {
 		Unattributed:      new(big.Rat),
 		OverAttributed:    new(big.Rat),
 		Credits:           new(big.Rat),
+		CreditAttributed:  new(big.Rat),
 		OtherTotal:        new(big.Rat),
 		OutOfScope:        new(big.Rat),
 		PriceTableVersion: res.PriceTableVersion,
@@ -99,7 +106,7 @@ func Run(res *analyze.Result, exp *Export) *Report {
 	rep.bill(exp.Lines, keys)
 	dayGap := rep.attribute(res.Rows, keys, covered, providers)
 	rep.compare(keys)
-	rep.warn(exp.Incomplete, dayGap, res.Warnings)
+	rep.warn(exp.Incomplete, dayGap, slices.Concat(exp.Warnings, res.Warnings))
 	return rep
 }
 
@@ -112,6 +119,7 @@ func (rep *Report) bill(lines []Line, keys map[key]*Row) {
 		if m := normalize(l.Model); l.Kind == KindTokens && m != "" {
 			r := rowFor(keys, key{l.Day, p, m})
 			r.Billed.Add(r.Billed, l.Cost)
+			r.charged = r.charged || l.Cost.Sign() != 0
 			continue
 		}
 		k := otherKey{l.Day, p, l.Kind}
@@ -142,6 +150,7 @@ func (rep *Report) attribute(rows []analyze.Row, keys map[key]*Row, covered map[
 			continue
 		}
 		row := rowFor(keys, key{r.Day, p, normalize(r.Model)})
+		row.telemetry = true
 		if r.Cost == nil {
 			row.UnpricedTokens += r.Tokens
 			rep.UnpricedTokens += r.Tokens
@@ -161,9 +170,14 @@ func rowFor(keys map[key]*Row, k key) *Row {
 	return r
 }
 
-// compare derives the difference, coverage and status of every key, and the totals.
+// compare derives the difference, coverage and status of every key, and the totals. A key
+// without telemetry and without a non-zero bill line, such as a zero-cost CSV row, has
+// nothing to compare and gets no row. Lines that net to zero still get one.
 func (rep *Report) compare(keys map[key]*Row) {
 	for _, r := range keys {
+		if !r.charged && !r.telemetry {
+			continue
+		}
 		r.Unattributed = new(big.Rat).Sub(r.Billed, r.Attributed)
 		if r.Billed.Sign() > 0 {
 			r.Coverage = new(big.Rat).Quo(r.Attributed, r.Billed)
@@ -186,6 +200,7 @@ func (rep *Report) compare(keys map[key]*Row) {
 func (rep *Report) total(r *Row) {
 	if r.Status == Credit {
 		rep.Credits.Add(rep.Credits, r.Billed)
+		rep.CreditAttributed.Add(rep.CreditAttributed, r.Attributed)
 		return
 	}
 	rep.Billed.Add(rep.Billed, r.Billed)
@@ -206,11 +221,13 @@ func status(r *Row) Status {
 		return Unpriced
 	case billed > 0 && attributed == 0:
 		return NoTelemetry
-	case billed == 0 && attributed > 0, billed == 0 && attributed == 0 && r.UnpricedTokens > 0:
+	case !r.charged: // compare keeps such a row only when it has telemetry
 		return NotBilled
 	}
 	limit := new(big.Rat).Mul(r.Billed, big.NewRat(tolerancePercent, 100))
 	switch diff := new(big.Rat).Abs(r.Unattributed); {
+	case diff.Cmp(limit) <= 0 && r.UnpricedTokens > 0:
+		return PartiallyUnpriced
 	case diff.Cmp(limit) <= 0:
 		return Matched
 	case r.Unattributed.Sign() > 0:
@@ -219,9 +236,9 @@ func status(r *Row) Status {
 	return OverAttributed
 }
 
-// warn collects the reconciliation's own warnings and carries over those of the analysis:
-// dropped spans or a sampling mismatch are usually the explanation for a gap.
-func (rep *Report) warn(incomplete, dayGap bool, analysis []string) {
+// warn collects the reconciliation's own warnings and carries over those of the export and
+// the analysis: dropped spans or a sampling mismatch are usually the explanation for a gap.
+func (rep *Report) warn(incomplete, dayGap bool, carried []string) {
 	count := map[Status]int{}
 	for _, r := range rep.Rows {
 		count[r.Status]++
@@ -232,6 +249,9 @@ func (rep *Report) warn(incomplete, dayGap bool, analysis []string) {
 	}
 	if dayGap && rep.Format == FormatCSV {
 		w = append(w, "telemetry of a billed provider falls on days the CSV bill has no rows for that provider: a CSV covers only the provider-days it lists; a row with an empty model and cost_usd 0 covers a day without cost")
+	}
+	if rep.CreditAttributed.Sign() > 0 {
+		w = append(w, fmt.Sprintf("$%s of priced telemetry cost is on credit rows (the bill's net for the model and day is negative); like the credits, it is not in the attributed total", pricing.Decimal(rep.CreditAttributed)))
 	}
 	if rep.UnpricedTokens > 0 {
 		w = append(w, fmt.Sprintf("%d in-scope telemetry tokens have no price, so attributed cost is understated; add the models with --prices", rep.UnpricedTokens))
@@ -245,7 +265,7 @@ func (rep *Report) warn(incomplete, dayGap bool, analysis []string) {
 	if incomplete {
 		w = append(w, "the billing export is incomplete: its last page has has_more=true, so later days are missing and were not reconciled")
 	}
-	w = append(w, analysis...)
+	w = append(w, carried...)
 	sort.Strings(w)
 	rep.Warnings = slices.Compact(w)
 }

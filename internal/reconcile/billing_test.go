@@ -240,14 +240,14 @@ func TestParseErrors(t *testing.T) {
 		{"cost report: exponent amount", FormatAnthropic, page(bucket("2026-11-10", tok("m", "1e3"))), `amount "1e3" is not a plain decimal`},
 		{"cost report: empty amount", FormatAnthropic, page(bucket("2026-11-10", tok("m", ""))), `amount "" is not a plain decimal`},
 		{"cost report: trailing dot amount", FormatAnthropic, page(bucket("2026-11-10", tok("m", "1."))), `amount "1." is not a plain decimal`},
-		{"cost report: numeric amount", FormatAnthropic, page(bucket("2026-11-10", `{"amount":1,"currency":"USD","cost_type":"tokens","model":"m"}`)), "page 1: json: cannot unmarshal number"},
+		{"cost report: numeric amount", FormatAnthropic, page(bucket("2026-11-10", `{"amount":1,"currency":"USD","cost_type":"tokens","model":"m"}`)), "page 1: data.0.results.0.amount has the wrong JSON type"},
 		{"cost report: long values are cut in errors", FormatAnthropic, page(bucket("2026-11-10", tok("m", strings.Repeat("9", 100)+"x"))), `"` + strings.Repeat("9", 40) + `..."`},
 		{"cost report: not grouped by description", FormatAnthropic, page(bucket("2026-11-10", `{"amount":"1","currency":"USD","cost_type":null,"model":null,"token_type":null}`)), "re-export with group_by[]=description"},
 		{"cost report: missing data", FormatAnthropic, `{"has_more":false}`, `page 1: no "data" array`},
 		{"cost report: null data", FormatAnthropic, `{"data":null}`, `page 1: no "data" array`},
 		{"cost report: no buckets", FormatAnthropic, `{"data":[]}`, "the export covers no days"},
 		{"cost report: truncated JSON", FormatAnthropic, `{"data":[`, "page 1: unexpected EOF"},
-		{"cost report: trailing garbage", FormatAnthropic, page(bucket("2026-11-10", ok)) + " oops", "page 2: invalid character"},
+		{"cost report: trailing garbage", FormatAnthropic, page(bucket("2026-11-10", ok)) + " oops", "page 2: invalid JSON at byte"},
 		{"cost report: empty file", FormatAnthropic, " \n", "empty file"},
 		{"csv: unknown column", FormatCSV, "date,provider,model,cost_usd,team\n", `header: unknown column "team"`},
 		{"csv: missing required column", FormatCSV, "date,provider,cost_usd\n2026-11-10,anthropic,1\n", `header: missing required column "model"`},
@@ -282,6 +282,7 @@ func TestParseAutoDetectsFormat(t *testing.T) {
 		{"JSON object", page(bucket("2026-11-10", tok("m", "1"))), FormatAnthropic},
 		{"JSON object after whitespace", " \r\n\t" + page(bucket("2026-11-10", tok("m", "1"))), FormatAnthropic},
 		{"CSV", "date,provider,model,cost_usd\n2026-11-10,anthropic,m,1\n", FormatCSV},
+		{"JSON object after a byte order mark", "\uFEFF" + page(bucket("2026-11-10", tok("m", "1"))), FormatAnthropic},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -391,6 +392,55 @@ func TestParseCovered(t *testing.T) {
 			}
 			if !slices.Equal(exp.Covered, tt.want) {
 				t.Errorf("covered = %v, want %v", exp.Covered, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseCostReportErrorsDoNotNameGoTypes(t *testing.T) {
+	for _, input := range []string{
+		page(bucket("2026-11-10", `{"amount":1,"currency":"USD","cost_type":"tokens","model":"m"}`)),
+		`[]`,
+		`{"data":[{"starting_at":1}]}`,
+	} {
+		_, err := Parse([]byte(input), FormatAnthropic)
+		if err == nil || strings.Contains(err.Error(), "Go ") || strings.Contains(err.Error(), "costReportPage") {
+			t.Errorf("Parse(%s): err = %v, want a message without Go types", input, err)
+		}
+	}
+}
+
+func TestParseCostReportSyntaxErrorGivesOnlyTheOffset(t *testing.T) {
+	_, err := Parse([]byte(`{"data": Zq}`), FormatAnthropic)
+
+	if err == nil || strings.Contains(err.Error(), "'Z'") || !strings.Contains(err.Error(), "byte 10") {
+		t.Errorf("err = %v, want the byte offset and no input", err)
+	}
+}
+
+// Identical rows are summed, as several rows per model and day can be legitimate, but they
+// are counted in a warning: an export concatenated twice doubles the bill.
+func TestParseCSVWarnsAboutIdenticalRows(t *testing.T) {
+	const header = "date,provider,model,cost_usd,token_type\n"
+	tests := []struct {
+		name, input, want string
+	}{
+		{"no repeats", header + "2026-11-10,anthropic,m,1,input\n2026-11-10,anthropic,m,1,output\n2026-11-10,anthropic,m,2,input\n2026-11-10,anthropic,,0,\n2026-11-10,anthropic,,0,\n", ""},
+		{"repeats", header + "2026-11-10,anthropic,m,1,input\n2026-11-10,anthropic,m,1,output\n2026-11-10,Anthropic,M,1.0,input\n2026-11-10,anthropic,m,1,input\n",
+			"2 CSV rows are identical to an earlier row (date, provider, model, token_type and cost_usd), the first at line 4"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			exp, err := Parse([]byte(tt.input), FormatCSV)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Join(exp.Warnings, "\n")
+			if tt.want == "" && got != "" || !strings.Contains(got, tt.want) {
+				t.Errorf("warnings = %q, want %q", exp.Warnings, tt.want)
+			}
+			if n := len(exp.Lines); tt.want != "" && n != 4 {
+				t.Errorf("%d lines, want all 4 kept", n)
 			}
 		})
 	}

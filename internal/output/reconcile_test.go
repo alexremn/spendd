@@ -40,12 +40,13 @@ func recReport(providers ...string) *reconcile.Report {
 			recRow("2026-11-10", "anthropic", "claude-sonnet-5-5", "0.473", "0.373", reconcile.UnderAttributed),
 			recRow("2026-11-10", providers[len(providers)-1], "gpt-6.1-sol", "0", "0.1", reconcile.NotBilled),
 		},
-		Billed:         recRat("0.623"),
-		Attributed:     recRat("0.473"),
-		Unattributed:   recRat("0.25"),
-		OverAttributed: recRat("0.1"),
-		Coverage:       recRat("373/623"),
-		Credits:        new(big.Rat),
+		Billed:           recRat("0.623"),
+		Attributed:       recRat("0.473"),
+		Unattributed:     recRat("0.25"),
+		OverAttributed:   recRat("0.1"),
+		Coverage:         recRat("373/623"),
+		Credits:          new(big.Rat),
+		CreditAttributed: new(big.Rat),
 		Other: []reconcile.Other{
 			{Day: "2026-11-10", Provider: "anthropic", Kind: "web_search", Cost: recRat("0.03")},
 			{Day: "2026-11-11", Provider: "anthropic", Kind: "code_execution", Cost: recRat("0.01")},
@@ -239,7 +240,7 @@ func TestReconcileJSON(t *testing.T) {
 	}
 	wantTotals := map[string]any{
 		"billed_usd": "0.623", "attributed_usd": "0.473", "unattributed_usd": "0.25", "over_attributed_usd": "0.1",
-		"coverage": "0.5987", "credits_usd": "0", "other_usd": "0.04", "out_of_scope_usd": "0.294", "unpriced_tokens": float64(12),
+		"coverage": "0.5987", "credits_usd": "0", "credit_attributed_usd": "0", "other_usd": "0.04", "out_of_scope_usd": "0.294", "unpriced_tokens": float64(12),
 	}
 	assertFields(t, "totals", doc.Totals, wantTotals)
 	if len(doc.Rows) != 3 {
@@ -263,7 +264,7 @@ func TestReconcileJSON(t *testing.T) {
 func TestReconcileJSONEmptyArraysAreNotNull(t *testing.T) {
 	rep := &reconcile.Report{
 		Format: reconcile.FormatCSV, Billed: new(big.Rat), Attributed: new(big.Rat), Unattributed: new(big.Rat),
-		OverAttributed: new(big.Rat), Credits: new(big.Rat), OtherTotal: new(big.Rat), OutOfScope: new(big.Rat),
+		OverAttributed: new(big.Rat), Credits: new(big.Rat), CreditAttributed: new(big.Rat), OtherTotal: new(big.Rat), OutOfScope: new(big.Rat),
 	}
 	var out bytes.Buffer
 	if err := ReconcileJSON(&out, rep); err != nil {
@@ -294,6 +295,27 @@ func assertFields(t *testing.T, name string, got, want map[string]any) {
 		gv, ok := got[k]
 		if !ok || gv != v {
 			t.Errorf("%s.%s = %v (present %v), want %v", name, k, gv, ok, v)
+		}
+	}
+}
+
+func TestReconcileRendersPartiallyUnpricedAndCreditTelemetry(t *testing.T) {
+	rep := recReport("anthropic")
+	rep.Rows[1] = recRow("2026-11-10", "anthropic", "claude-sonnet-5-5", "0.473", "0.473", reconcile.PartiallyUnpriced)
+	rep.CreditAttributed = recRat("0.3")
+	var table, js bytes.Buffer
+	if err := ReconcileTable(&table, rep); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReconcileJSON(&js, rep); err != nil {
+		t.Fatal(err)
+	}
+	if want := "  0.4730      0.4730        0.0000    100.0%  partially_unpriced\n"; !strings.Contains(table.String(), want) {
+		t.Errorf("table does not contain %q:\n%s", want, table.String())
+	}
+	for _, want := range []string{`"status": "partially_unpriced"`, `"credit_attributed_usd": "0.3"`} {
+		if !strings.Contains(js.String(), want) {
+			t.Errorf("JSON does not contain %s:\n%s", want, js.String())
 		}
 	}
 }

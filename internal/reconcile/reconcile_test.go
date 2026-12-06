@@ -79,9 +79,11 @@ func TestRunStatus(t *testing.T) {
 		{"billed with only unpriced telemetry", "0.15", "", 500, "billed=0.15 attributed=0 unattributed=0.15 coverage=0.0000 unpriced=500 unpriced", "500 in-scope telemetry tokens have no price"},
 		{"telemetry without a bill", "", "0.1", 0, "billed=0 attributed=0.1 unattributed=-0.1 coverage=nil unpriced=0 not_billed", "not_billed for 1 of 1 rows"},
 		{"only unpriced telemetry", "", "", 500, "billed=0 attributed=0 unattributed=0 coverage=nil unpriced=500 not_billed", "not_billed for 1 of 1 rows"},
-		{"zero bill and no telemetry", "0", "", 0, "billed=0 attributed=0 unattributed=0 coverage=nil unpriced=0 matched", ""},
 		{"credit without telemetry", "-50", "", 0, "billed=-50 attributed=0 unattributed=-50 coverage=nil unpriced=0 credit", ""},
-		{"credit with telemetry", "-1", "0.5", 0, "billed=-1 attributed=0.5 unattributed=-1.5 coverage=nil unpriced=0 credit", ""},
+		{"credit with telemetry", "-1", "0.5", 0, "billed=-1 attributed=0.5 unattributed=-1.5 coverage=nil unpriced=0 credit", "$0.5 of priced telemetry cost is on credit rows"},
+		{"priced and unpriced telemetry within 1% is not matched", "1", "1", 500, "billed=1 attributed=1 unattributed=0 coverage=1.0000 unpriced=500 partially_unpriced", "500 in-scope telemetry tokens have no price"},
+		{"priced and unpriced telemetry under the bill", "1", "0.5", 500, "billed=1 attributed=0.5 unattributed=0.5 coverage=0.5000 unpriced=500 under_attributed", "500 in-scope telemetry tokens have no price"},
+		{"telemetry priced at zero without a bill", "", "0", 0, "billed=0 attributed=0 unattributed=0 coverage=nil unpriced=0 not_billed", "not_billed for 1 of 1 rows"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -191,19 +193,20 @@ func assertTotals(t *testing.T, rep *Report, want map[string]string) {
 		coverage = rep.Coverage.FloatString(4)
 	}
 	got := map[string]string{
-		"billed":          pricing.Decimal(rep.Billed),
-		"attributed":      pricing.Decimal(rep.Attributed),
-		"unattributed":    pricing.Decimal(rep.Unattributed),
-		"over attributed": pricing.Decimal(rep.OverAttributed),
-		"coverage":        coverage,
-		"credits":         pricing.Decimal(rep.Credits),
-		"other total":     pricing.Decimal(rep.OtherTotal),
-		"out of scope":    pricing.Decimal(rep.OutOfScope),
-		"unpriced":        fmt.Sprint(rep.UnpricedTokens),
-		"providers":       strings.Join(rep.Providers, ","),
-		"days":            strings.Join(rep.Days, ","),
-		"format":          rep.Format,
-		"prices":          rep.PriceTableVersion,
+		"billed":            pricing.Decimal(rep.Billed),
+		"attributed":        pricing.Decimal(rep.Attributed),
+		"unattributed":      pricing.Decimal(rep.Unattributed),
+		"over attributed":   pricing.Decimal(rep.OverAttributed),
+		"coverage":          coverage,
+		"credits":           pricing.Decimal(rep.Credits),
+		"credit attributed": pricing.Decimal(rep.CreditAttributed),
+		"other total":       pricing.Decimal(rep.OtherTotal),
+		"out of scope":      pricing.Decimal(rep.OutOfScope),
+		"unpriced":          fmt.Sprint(rep.UnpricedTokens),
+		"providers":         strings.Join(rep.Providers, ","),
+		"days":              strings.Join(rep.Days, ","),
+		"format":            rep.Format,
+		"prices":            rep.PriceTableVersion,
 	}
 	for name, w := range want {
 		if got[name] != w {
@@ -486,5 +489,78 @@ func TestRunScopesByProviderDay(t *testing.T) {
 				t.Errorf("provider-day gap not explained: %q", rep.Warnings)
 			}
 		})
+	}
+}
+
+// A zero-cost CSV row with a model only marks its day as covered: with no telemetry for the
+// model there is nothing to compare, and nothing is matched.
+func TestRunZeroBillWithoutTelemetryHasNoRow(t *testing.T) {
+	exp, err := Parse([]byte("date,provider,model,cost_usd\n2026-11-10,anthropic,m,0\n2026-11-10,anthropic,n,1\n"), FormatCSV)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rep := Run(&analyze.Result{Rows: []analyze.Row{trow("2026-11-10", "anthropic", "n", "1", 10)}}, exp)
+
+	want := []string{"2026-11-10 anthropic n billed=1 attributed=1 unattributed=0 coverage=1.0000 unpriced=0 matched"}
+	if got := rowStrings(rep.Rows); !slices.Equal(got, want) {
+		t.Errorf("rows:\n got %q\nwant %q", got, want)
+	}
+}
+
+// A charge and a credit that net to zero were still billed: the row stays, so they are not
+// lost, and telemetry on it is over the bill rather than "not billed".
+func TestRunKeepsBillLinesThatNetToZero(t *testing.T) {
+	const day = "2026-11-10"
+	exp := coverAll(&Export{Format: FormatCSV, Days: []string{day}, Providers: []string{"anthropic"}, Lines: []Line{
+		bill(day, "anthropic", "m", KindTokens, "5"), bill(day, "anthropic", "m", KindTokens, "-5"),
+		bill(day, "anthropic", "n", KindTokens, "5"), bill(day, "anthropic", "n", KindTokens, "-5"),
+	}})
+	res := &analyze.Result{Rows: []analyze.Row{trow(day, "anthropic", "n", "3", 10)}}
+
+	rep := Run(res, exp)
+
+	want := []string{
+		day + " anthropic m billed=0 attributed=0 unattributed=0 coverage=nil unpriced=0 matched",
+		day + " anthropic n billed=0 attributed=3 unattributed=-3 coverage=nil unpriced=0 over_attributed",
+	}
+	if got := rowStrings(rep.Rows); !slices.Equal(got, want) {
+		t.Errorf("rows:\n got %q\nwant %q", got, want)
+	}
+}
+
+// Telemetry on a credit row stays out of the attributed total, as the credit stays out of
+// billed, but it is totalled and named so that it is not lost.
+func TestRunSurfacesTelemetryOnCreditRows(t *testing.T) {
+	const day = "2026-11-10"
+	exp := coverAll(&Export{Format: FormatCSV, Days: []string{day}, Providers: []string{"anthropic"}, Lines: []Line{
+		bill(day, "anthropic", "m", KindTokens, "-5"),
+		bill(day, "anthropic", "n", KindTokens, "10"),
+	}})
+	res := &analyze.Result{Rows: []analyze.Row{trow(day, "anthropic", "m", "3", 10)}}
+
+	rep := Run(res, exp)
+
+	assertTotals(t, rep, map[string]string{
+		"billed": "10", "attributed": "0", "unattributed": "10", "coverage": "0.0000",
+		"credits": "-5", "credit attributed": "3",
+	})
+	want := "$3 of priced telemetry cost is on credit rows"
+	if !strings.Contains(strings.Join(rep.Warnings, "\n"), want) {
+		t.Errorf("warnings %q do not contain %q", rep.Warnings, want)
+	}
+}
+
+func TestRunCarriesOverExportWarnings(t *testing.T) {
+	exp, err := Parse([]byte("date,provider,model,cost_usd\n2026-11-10,anthropic,m,1\n2026-11-10,anthropic,m,1\n"), FormatCSV)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rep := Run(&analyze.Result{}, exp)
+
+	assertTotals(t, rep, map[string]string{"billed": "2"})
+	if !slices.Equal(rep.Warnings, exp.Warnings) || len(rep.Warnings) != 1 {
+		t.Errorf("warnings = %q, want the export's %q", rep.Warnings, exp.Warnings)
 	}
 }

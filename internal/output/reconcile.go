@@ -153,15 +153,16 @@ type reconcilePricing struct {
 }
 
 type reconcileTotals struct {
-	BilledUSD         string  `json:"billed_usd"`
-	AttributedUSD     string  `json:"attributed_usd"`
-	UnattributedUSD   string  `json:"unattributed_usd"`
-	OverAttributedUSD string  `json:"over_attributed_usd"`
-	Coverage          *string `json:"coverage"`
-	CreditsUSD        string  `json:"credits_usd"`
-	OtherUSD          string  `json:"other_usd"`
-	OutOfScopeUSD     string  `json:"out_of_scope_usd"`
-	UnpricedTokens    int64   `json:"unpriced_tokens"`
+	BilledUSD           string  `json:"billed_usd"`
+	AttributedUSD       string  `json:"attributed_usd"`
+	UnattributedUSD     string  `json:"unattributed_usd"`
+	OverAttributedUSD   string  `json:"over_attributed_usd"`
+	Coverage            *string `json:"coverage"`
+	CreditsUSD          string  `json:"credits_usd"`
+	CreditAttributedUSD string  `json:"credit_attributed_usd"`
+	OtherUSD            string  `json:"other_usd"`
+	OutOfScopeUSD       string  `json:"out_of_scope_usd"`
+	UnpricedTokens      int64   `json:"unpriced_tokens"`
 }
 
 type reconcileRow struct {
@@ -196,15 +197,16 @@ func ReconcileJSON(w io.Writer, rep *reconcile.Report) error {
 		},
 		Pricing: reconcilePricing{TableVersion: rep.PriceTableVersion, Currency: "USD"},
 		Totals: reconcileTotals{
-			BilledUSD:         pricing.Decimal(rep.Billed),
-			AttributedUSD:     pricing.Decimal(rep.Attributed),
-			UnattributedUSD:   pricing.Decimal(rep.Unattributed),
-			OverAttributedUSD: pricing.Decimal(rep.OverAttributed),
-			Coverage:          reconcileRatio(rep.Coverage),
-			CreditsUSD:        pricing.Decimal(rep.Credits),
-			OtherUSD:          pricing.Decimal(rep.OtherTotal),
-			OutOfScopeUSD:     pricing.Decimal(rep.OutOfScope),
-			UnpricedTokens:    rep.UnpricedTokens,
+			BilledUSD:           pricing.Decimal(rep.Billed),
+			AttributedUSD:       pricing.Decimal(rep.Attributed),
+			UnattributedUSD:     pricing.Decimal(rep.Unattributed),
+			OverAttributedUSD:   pricing.Decimal(rep.OverAttributed),
+			Coverage:            reconcileRatio(rep.Coverage),
+			CreditsUSD:          pricing.Decimal(rep.Credits),
+			CreditAttributedUSD: pricing.Decimal(rep.CreditAttributed),
+			OtherUSD:            pricing.Decimal(rep.OtherTotal),
+			OutOfScopeUSD:       pricing.Decimal(rep.OutOfScope),
+			UnpricedTokens:      rep.UnpricedTokens,
 		},
 		Rows:     make([]reconcileRow, 0, len(rep.Rows)),
 		Other:    make([]reconcileOther, 0, len(rep.Other)),

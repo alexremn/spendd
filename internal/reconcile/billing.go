@@ -57,11 +57,16 @@ type Export struct {
 	Covered []ProviderDay
 	// Incomplete is set when the last page of a paginated export says more pages exist.
 	Incomplete bool
+	// Warnings about the export that do not stop it from being reconciled.
+	Warnings []string
 }
 
 // Parse reads a billing export. With FormatAuto a JSON object is read as an Anthropic cost
 // report and anything else as CSV.
 func Parse(data []byte, format string) (*Export, error) {
+	// Excel and some editors write a UTF-8 byte order mark: it would hide a JSON object from
+	// detection and become part of the first CSV column name.
+	data = bytes.TrimPrefix(data, []byte("\uFEFF"))
 	if format == FormatAuto {
 		format = FormatCSV
 		if t := bytes.TrimLeft(data, " \t\r\n"); len(t) > 0 && t[0] == '{' {
@@ -120,6 +125,16 @@ func parseCostReport(data []byte) (*Export, error) {
 				return nil, errors.New("empty file: no cost report pages")
 			}
 			break
+		}
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) {
+			// The decoder's own message names Go types.
+			return nil, fmt.Errorf("page %d: %s has the wrong JSON type", n, cmp.Or(typeErr.Field, "the page"))
+		}
+		var syntaxErr *json.SyntaxError
+		if errors.As(err, &syntaxErr) {
+			// The decoder's own message quotes the offending character.
+			return nil, fmt.Errorf("page %d: invalid JSON at byte %d", n, syntaxErr.Offset)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("page %d: %w", n, err)
@@ -222,8 +237,6 @@ var requiredColumns = []string{"date", "provider", "model", "cost_usd"}
 // rows for. A row with an empty model and cost_usd 0 is the way to mark a provider's day
 // without cost as covered: it puts that provider-day in scope and adds no line.
 func parseCSV(data []byte) (*Export, error) {
-	// Excel writes a UTF-8 byte order mark, which would become part of the first column name.
-	data = bytes.TrimPrefix(data, []byte("\uFEFF"))
 	r := csv.NewReader(bytes.NewReader(data))
 	header, err := r.Read()
 	if errors.Is(err, io.EOF) {
@@ -238,6 +251,7 @@ func parseCSV(data []byte) (*Export, error) {
 	}
 	exp := &Export{Format: FormatCSV}
 	covered := map[ProviderDay]bool{}
+	repeats := repeatedRows{seen: map[[5]string]bool{}}
 	for {
 		rec, err := r.Read()
 		if errors.Is(err, io.EOF) {
@@ -254,7 +268,12 @@ func parseCSV(data []byte) (*Export, error) {
 		covered[ProviderDay{l.Provider, l.Day}] = true
 		if l.Model != "" || l.Cost.Sign() != 0 {
 			exp.Lines = append(exp.Lines, l)
+			line, _ := r.FieldPos(0)
+			repeats.add(l, rec, col, line)
 		}
+	}
+	if repeats.count > 0 {
+		exp.Warnings = append(exp.Warnings, fmt.Sprintf("%d CSV rows are identical to an earlier row (date, provider, model, token_type and cost_usd), the first at line %d: they are summed; check that the export was not concatenated twice", repeats.count, repeats.firstLine))
 	}
 	if len(covered) == 0 {
 		return nil, errors.New("the export covers no days: add a row per day; a row with an empty model and cost_usd 0 covers a day without cost")
@@ -268,6 +287,29 @@ func parseCSV(data []byte) (*Export, error) {
 		return cmp.Or(strings.Compare(a.Day, b.Day), strings.Compare(a.Provider, b.Provider))
 	})
 	return exp, nil
+}
+
+// repeatedRows counts CSV rows identical to an earlier one. They are summed like any other
+// rows, since a model can have several on one day, but an export concatenated twice would
+// double the bill without them being pointed out.
+type repeatedRows struct {
+	seen             map[[5]string]bool
+	count, firstLine int
+}
+
+func (rr *repeatedRows) add(l Line, rec []string, col map[string]int, line int) {
+	tokenType := ""
+	if i, ok := col["token_type"]; ok {
+		tokenType = normalize(rec[i])
+	}
+	k := [5]string{l.Day, l.Provider, l.Model, tokenType, l.Cost.RatString()}
+	if rr.seen[k] {
+		rr.count++
+		if rr.firstLine == 0 {
+			rr.firstLine = line
+		}
+	}
+	rr.seen[k] = true
 }
 
 // csvHeader maps column names (case-insensitive, any order) to their index.
