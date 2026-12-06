@@ -1,0 +1,18 @@
+version: 2
+# The Go toolchain image is pinned in the Makefile (GO_IMAGE), which Dependabot does not read:
+# bump its tag and digest by hand. The lab's images and Python locks are pinned for the
+# experiment on purpose and are not tracked here.
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  # The root Dockerfile only: the distroless runtime base.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

@@ -1,0 +1,143 @@
+name: release
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+
+# Read-only by default; only the publish job below holds write permissions.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Runs dependency code and tests (make check) with a read-only token and no
+  # stored credentials.
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      # Full history: the on-main check needs main's commits, not just the
+      # tag's. fetch-depth 0 fetches +refs/heads/*:refs/remotes/origin/* (see
+      # getRefSpecForAllHistory in actions/checkout src/ref-helper.ts at the
+      # pinned commit), so origin/main exists without any credentials.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate tag and require the tagged commit on main
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          re='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'
+          [[ "$TAG" =~ $re ]] || { echo "::error::tag '$TAG' is not vMAJOR.MINOR.PATCH[-prerelease]"; exit 1; }
+          git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null \
+            || { echo "::error::origin/main is missing from the checkout"; exit 1; }
+          git merge-base --is-ancestor "$SHA" refs/remotes/origin/main \
+            || { echo "::error::$SHA is not on main; refusing to release"; exit 1; }
+
+      - run: make check
+
+  # The only job with write permissions. It builds the archives and the image
+  # itself (no artifact hand-off: that would need another third-party action).
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      packages: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # Full history for the tag list used to decide on "latest".
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Only a 404 means "no release yet". Any other failure (outage, auth)
+      # stops here, before anything is pushed. The tags endpoint does not
+      # return drafts, so they are looked up in the list; a draft is what a
+      # run that failed after creating it leaves behind.
+      - name: Refuse to overwrite an existing release
+        run: |
+          set -uo pipefail
+          if out=$(gh api "repos/$GH_REPO/releases/tags/$TAG" 2>&1); then
+            echo "::error::release $TAG already exists; delete it first if this rerun is intended"
+            exit 1
+          elif ! grep -q 'HTTP 404' <<<"$out"; then
+            echo "::error::could not tell whether release $TAG exists: $out"
+            exit 1
+          fi
+          # TAG passed the verify job's pattern, so it is safe inside the filter.
+          drafts=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id") || {
+            echo "::error::could not list the releases to look for a draft of $TAG"
+            exit 1
+          }
+          if [[ -n "$drafts" ]]; then
+            echo "::error::a draft release $TAG exists, left by an earlier run, which may already have pushed the image; delete it first if this rerun is intended"
+            exit 1
+          fi
+          echo "no release $TAG yet"
+
+      - run: make dist VERSION="$TAG"
+
+      # Smoke-test the runner-platform image before anything is pushed.
+      - run: make image VERSION="$TAG"
+      - run: make image-check VERSION="$TAG"
+
+      # A draft first, with the archives: a run that fails from here on
+      # leaves a draft, which nobody installs from and the check above
+      # finds, rather than a published image without a release.
+      - name: Create a draft GitHub release
+        run: |
+          set -euo pipefail
+          flags=()
+          [[ "$TAG" == *-* ]] && flags+=(--prerelease)
+          gh release create "$TAG" dist/* --draft --title "$TAG" --verify-tag --generate-notes "${flags[@]}"
+
+      # "latest" moves only when this tag is the highest release version
+      # (pre-releases never count, nor do tags that are not on main, which
+      # the verify job would have refused), so a patch release of an older
+      # line cannot take it.
+      - name: Build and push multi-platform image
+        id: image
+        env:
+          OWNER: ${{ github.repository_owner }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${OWNER,,}/spendd"
+          tags=("$image:${TAG#v}")
+          highest=$({ git tag --list 'v*' --merged refs/remotes/origin/main | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
+          latest=false
+          if [[ "$TAG" != *-* && "$TAG" == "$highest" ]]; then
+            tags+=("$image:latest")
+            latest=true
+          fi
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "tags: ${tags[*]}"
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          docker buildx create --name release --driver docker-container --use
+          # Provenance is attached explicitly (mode=max). No SBOM scanner on
+          # purpose: it would pull an unpinned image into the release path.
+          make image VERSION="$TAG" IMAGE_TAGS="${tags[*]}" \
+            IMAGE_FLAGS="--builder release --platform linux/amd64,linux/arm64 --provenance=mode=max --push"
+
+      # Publishing a draft marks it Latest unless told otherwise; the image step decided.
+      - name: Publish the GitHub release
+        env:
+          LATEST: ${{ steps.image.outputs.latest }}
+        run: gh release edit "$TAG" --draft=false --latest="$LATEST"

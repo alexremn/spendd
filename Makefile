@@ -1,6 +1,8 @@
 # Everything runs in Docker; no host Go toolchain is needed.
-# Pinned by digest; bump the tag and the digest together.
-GO_IMAGE    ?= golang:1.27.4@sha256:5e8afd493a7124a8586e134d9b532731161d4b9becf9dee5a5956b107426f93d
+# Pinned by digest; bump the tag and the digest together. The single source of the Go
+# toolchain: `make image` passes it to the Dockerfile, which has no copy. The digest is a
+# multi-arch index, so the image build can run on any builder platform.
+GO_IMAGE   ?= golang:1.27.4@sha256:5e8afd493a7124a8586e134d9b532731161d4b9becf9dee5a5956b107426f93d
 STATICCHECK ?= honnef.co/go/tools/cmd/staticcheck@v0.8.2
 GOVULNCHECK ?= golang.org/x/vuln/cmd/govulncheck@v1.9.0
 PKG         ?= ./...
@@ -13,6 +15,10 @@ VERSION := dev
 endif
 HOST_OS     := $(shell uname -s | tr '[:upper:]' '[:lower:]')
 HOST_ARCH   := $(shell uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
+# For the image's revision label, and the archives' fixed mtime (commit time, so dist/ of one
+# commit is byte-for-byte reproducible). Without git both fall back.
+COMMIT      := $(shell git rev-parse HEAD 2>/dev/null || echo none)
+EPOCH       := $(shell git log -1 --format=%ct 2>/dev/null || echo 0)
 
 DOCKER := docker run --rm \
 	-v "$(CURDIR)":/src -w /src \
@@ -21,7 +27,7 @@ DOCKER := docker run --rm \
 	-e GOFLAGS=-buildvcs=false \
 	$(GO_IMAGE)
 
-.PHONY: build test cover fmt fmt-check vet lint vuln check golden-update tidy demo fuzz
+.PHONY: build test cover fmt fmt-check vet lint vuln check golden-update tidy demo fuzz dist image image-check clean
 
 build: ## cross-compile a static binary for this host into bin/spendd
 	$(DOCKER) env CGO_ENABLED=0 GOOS=$(HOST_OS) GOARCH=$(HOST_ARCH) \
@@ -62,6 +68,68 @@ tidy:
 
 demo: ## the 2-minute demo on fixture data
 	$(DOCKER) sh scripts/demo.sh
+
+# Release archives + checksums.txt in dist/, byte-for-byte reproducible for a given commit and
+# VERSION (sorted entries, fixed mtime/owner/mode, gzip -n). tar and gzip run as separate steps,
+# not a pipe: sh has no pipefail, so a failing tar would still leave a checksummed archive.
+# The Go image has no zip(1); python3 writes the Windows archive instead.
+DIST_VERSION = $(patsubst v%,%,$(VERSION))
+
+define ZIP_PY
+import sys, time, zipfile
+out, stage, epoch = sys.argv[1:4]
+when = time.gmtime(max(int(epoch), 315532800))[:6]  # zip cannot store dates before 1980
+with zipfile.ZipFile(out, 'w') as z:
+    for name in sorted(['LICENSE', 'NOTICE', 'README.md', 'spendd.exe']):
+        info = zipfile.ZipInfo(name, when)
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.create_system = 3
+        info.external_attr = (0o755 if name.endswith('.exe') else 0o644) << 16
+        z.writestr(info, open(stage + '/' + name, 'rb').read())
+endef
+export ZIP_PY
+
+dist: ## static release archives for linux/darwin amd64+arm64 and windows amd64, with checksums.txt
+	rm -rf dist && mkdir dist
+	$(DOCKER) env VERSION='$(VERSION)' VER='$(DIST_VERSION)' EPOCH='$(EPOCH)' ZIP_PY="$$ZIP_PY" \
+		TZ=UTC LC_ALL=C CGO_ENABLED=0 \
+		sh -ec 'for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do \
+			os=$${t%/*}; arch=$${t#*/}; name=spendd_$${VER}_$${os}_$${arch}; \
+			bin=spendd; [ $$os = windows ] && bin=spendd.exe; \
+			stage=$$(mktemp -d); \
+			GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "-s -w -X main.version=$$VERSION" -o $$stage/$$bin ./cmd/spendd; \
+			cp LICENSE NOTICE README.md $$stage/; \
+			chmod 644 $$stage/LICENSE $$stage/NOTICE $$stage/README.md; chmod 755 $$stage/$$bin; \
+			if [ $$os = windows ]; then \
+				python3 -I -c "$$ZIP_PY" dist/$$name.zip $$stage $$EPOCH; \
+			else \
+				tar -C $$stage --sort=name --mtime=@$$EPOCH --owner=0 --group=0 --numeric-owner --format=gnu \
+					-cf $$stage.tar $$bin LICENSE NOTICE README.md; \
+				gzip -9nc $$stage.tar > dist/$$name.tar.gz; \
+			fi; \
+		done; \
+		cd dist && sha256sum *.tar.gz *.zip > checksums.txt'
+
+IMAGE_TAGS  ?= spendd:$(VERSION)
+IMAGE_FLAGS ?= --load
+
+# Host-platform image by default. The release workflow overrides IMAGE_TAGS and IMAGE_FLAGS
+# (--platform ... --push), so the build args are defined once.
+image: ## container image spendd:$(VERSION) for this host
+	docker buildx build $(IMAGE_FLAGS) $(addprefix -t ,$(IMAGE_TAGS)) \
+		--build-arg GO_IMAGE=$(GO_IMAGE) --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) .
+
+# Smoke test of the built image: the stamped version and a numeric non-root user (the image has
+# no shell, so the user is read from its config).
+image-check: ## run `version` in spendd:$(VERSION) and check what it prints
+	@set -eu; img=spendd:$(VERSION); \
+	out=$$(docker run --rm $$img version); echo "$$out"; \
+	[ "$$(printf '%s\n' "$$out" | head -n 1)" = "spendd $(VERSION)" ] || { echo "image-check: version does not print spendd $(VERSION)"; exit 1; }; \
+	u=$$(docker image inspect --format '{{.Config.User}}' $$img); echo "image user: $$u"; \
+	printf '%s\n' "$$u" | grep -Eq '^[1-9][0-9]*(:[1-9][0-9]*)?$$' || { echo "image-check: user must be numeric and not root"; exit 1; }
+
+clean: ## remove build outputs
+	rm -rf bin dist coverage.out
 
 # Validation lab (lab/PLAN.md), Docker only. Nothing here prints keys or container environments;
 # lab/.env is only ever tested for existence.

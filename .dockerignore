@@ -1,0 +1,10 @@
+.git
+.github
+bin
+dist
+lab
+scripts
+testdata
+coverage.out
+*.test
+*.out

@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -15,5 +19,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Same Docker-wrapped targets as local development; on this runner make build is linux/amd64.
       - run: make check
       - run: make vuln
+      - run: make build
+      - run: make demo
+
+  # Free: builds the lab's driver and tools images, runs their tests and validates the compose
+  # and Collector configs. No key is needed and no model is called.
+  lab-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make lab-test
+
+  # Dry run of the release path, so breakage shows up before a tag is pushed.
+  release-dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make dist VERSION=v0.0.0-ci
+      - run: cd dist && sha256sum -c checksums.txt
+      - run: make image VERSION=v0.0.0-ci
+      - run: make image-check VERSION=v0.0.0-ci
