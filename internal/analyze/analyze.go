@@ -234,7 +234,7 @@ func spanRecords(calls []call, c *Counting, res *Result) []record {
 		res.observe(s.End)
 		recs = append(recs, record{
 			res: k.res, origin: s.Resource.ServiceName, emitter: s.Emitter, provider: s.Provider,
-			model: model(s.ResponseModel, s.RequestModel), day: day(s.End), tokens: s.Tokens,
+			model: model(s.ResponseModel, s.RequestModel), day: usageDay(s.End), tokens: s.Tokens,
 		})
 	}
 	return recs

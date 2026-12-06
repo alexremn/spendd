@@ -42,7 +42,7 @@ func metricUsage(points []source.Point, skip func(source.Resource) bool, c *Coun
 	var odd oddities
 	for _, id := range ids {
 		for _, p := range contributions(series[id], c, res, &odd) {
-			k := recordKey{emitter: p.Emitter, res: p.Resource, provider: p.Provider, model: model(p.ResponseModel, p.RequestModel), day: metricDay(p.Time)}
+			k := recordKey{emitter: p.Emitter, res: p.Resource, provider: p.Provider, model: model(p.ResponseModel, p.RequestModel), day: usageDay(p.Time)}
 			s := sums[k]
 			s[p.Kind] += p.Value
 			sums[k] = s
@@ -52,25 +52,28 @@ func metricUsage(points []source.Point, skip func(source.Resource) bool, c *Coun
 	return toRecords(sums)
 }
 
-// metricDay is the UTC day a point's tokens are booked on. A point reports usage up to
-// its timestamp, so one stamped exactly at midnight belongs to the day that just ended.
-func metricDay(t time.Time) string { return day(t.Add(-time.Nanosecond)) }
+// usageDay is the UTC day usage is booked on. A point reports usage up to its timestamp
+// and a span's call ends at its end time, so either one exactly at midnight belongs to the
+// day that just ended.
+func usageDay(t time.Time) string { return day(t.Add(-time.Nanosecond)) }
 
-// familyKey is where one metric generation is preferred over the other: per resource and
-// provider, and separately for embeddings and inference, which have different current
-// metrics. Anything coarser would drop deprecated metrics that nothing else reports.
+// familyKey is where one metric generation is preferred over the other: per resource,
+// provider and kind of tokens, and separately for embeddings and inference, which have
+// different current metrics. Anything coarser would drop deprecated metrics that nothing
+// else reports: current cache-read points alone must not hide deprecated input and output.
 type familyKey struct {
 	res        source.Resource
 	provider   string
+	kind       source.Kind
 	embeddings bool
 }
 
 func familyOf(p source.Point) familyKey {
-	return familyKey{p.Resource, p.Provider, p.Embeddings}
+	return familyKey{p.Resource, p.Provider, p.Kind, p.Embeddings}
 }
 
 // selectPoints drops the points of skipped resources and the deprecated metric family
-// where the current one is present: both report the same tokens.
+// where the current one reports the same kind of tokens: both report the same tokens.
 func selectPoints(points []source.Point, skip func(source.Resource) bool, c *Counting, warn *warnings) []source.Point {
 	current := map[familyKey]bool{}
 	var kept []source.Point
@@ -134,9 +137,29 @@ type oddities struct {
 	earlyTokens float64 // their input and output: cache and reasoning are subsets of those
 	decreases   int     // a counter went down without a new start time
 	backwards   int     // a counter with an earlier start time appeared after a later one ended
+	duplicates  int     // points dropped as re-deliveries
+	sameInstant int     // a counter reported another value at the same instant
+	changed     int     // a counter's number of values changed from one instant to the next
+	noStart     int     // cumulative counters that report no start time
 }
 
 func (o *oddities) warn(warn *warnings) {
+	if o.duplicates > 0 {
+		warn.add(fmt.Sprintf("%d metric points were dropped as re-deliveries (same series, start, time and value); if several processes report the same series, these were their own usage and metric totals are undercounted: add a resource attribute that tells them apart, such as service.instance.id",
+			o.duplicates))
+	}
+	if o.sameInstant > 0 {
+		warn.add(fmt.Sprintf("cumulative token counters reported different values at the same instant %d times: several processes share a series and were told apart by the order of their values, which is exact only while the same processes report at every instant; add a resource attribute that tells them apart, such as service.instance.id",
+			o.sameInstant))
+	}
+	if o.changed > 0 {
+		warn.add(fmt.Sprintf("for cumulative token counters shared by several processes, the number of values changed %d times from one instant to the next (a process missed an export, stopped or started); metric totals are inflated, by up to a whole counter value each time; add a resource attribute that tells them apart, such as service.instance.id",
+			o.changed))
+	}
+	if o.noStart > 0 {
+		warn.add(fmt.Sprintf("%d cumulative token counters report no start time, so a restart is only noticed when the value goes down; usage of a restarted process that climbs past the previous value is undercounted. Report start times, and a resource attribute such as service.instance.id",
+			o.noStart))
+	}
 	if o.early > 0 {
 		warn.add(fmt.Sprintf("%d cumulative metric series started before the first day they were observed; their initial values (%.0f input and output tokens) are booked on that day and may include earlier usage",
 			o.early, o.earlyTokens))
@@ -156,6 +179,9 @@ func (o *oddities) warn(warn *warnings) {
 // counter per start time: after a restart, or when two processes cannot be told apart by
 // their attributes, each start time is its own counter, differenced against its own
 // previous value. A value that goes down is a restart; the full value is then new.
+// Several values at one instant are several processes sharing the counter: each is
+// differenced against the value of the same rank at the previous instant, and one beyond
+// those is new in full.
 func contributions(pts []source.Point, c *Counting, res *Result, odd *oddities) []source.Point {
 	sorted := slices.Clone(pts)
 	slices.SortStableFunc(sorted, func(a, b source.Point) int {
@@ -163,25 +189,47 @@ func contributions(pts []source.Point, c *Counting, res *Result, odd *oddities) 
 	})
 	out := make([]source.Point, 0, len(sorted))
 	var prev source.Point
+	var last, now []float64 // the counter's values at its previous instant and at this one, ascending
 	var seen [][2]time.Time // first and last observation of each cumulative counter, in start order
 	for i, p := range sorted {
 		sameCounter := i > 0 && p.Start.Equal(prev.Start)
+		sameInstant := sameCounter && p.Time.Equal(prev.Time)
 		// The same observation again is a re-delivery. The same instant with another value
 		// is another process that cannot be told apart, and counts.
-		if sameCounter && p.Time.Equal(prev.Time) && p.Value == prev.Value {
+		if sameInstant && p.Value == prev.Value {
 			c.DuplicatePoints++
+			odd.duplicates++
 			continue
 		}
+		if p.Cumulative && !sameInstant && len(last) > 0 && len(now) != len(last) {
+			odd.changed++ // the instant just finished, against the one before it
+		}
+		switch {
+		case !sameCounter:
+			last, now = nil, nil
+		case !sameInstant:
+			last, now = now, nil
+		}
+		rank := len(now)
+		now = append(now, p.Value)
 		added := p.Value
 		switch {
 		case !p.Cumulative:
-		case !sameCounter:
+		case rank >= len(last): // the first value of a counter, or of another process
 			odd.first(p)
-			seen = append(seen, [2]time.Time{p.Time, p.Time})
-		case p.Value >= prev.Value:
-			added = p.Value - prev.Value
+			if rank == 0 {
+				if p.Start.IsZero() {
+					odd.noStart++
+				}
+				seen = append(seen, [2]time.Time{p.Time, p.Time})
+			}
+		case p.Value >= last[rank]:
+			added = p.Value - last[rank]
 		default:
 			odd.decreases++
+		}
+		if p.Cumulative && rank > 0 {
+			odd.sameInstant++
 		}
 		if p.Cumulative {
 			seen[len(seen)-1][1] = p.Time
@@ -194,6 +242,9 @@ func contributions(pts []source.Point, c *Counting, res *Result, odd *oddities) 
 		res.observe(p.Time)
 		p.Value = added
 		out = append(out, p)
+	}
+	if prev.Cumulative && len(last) > 0 && len(now) != len(last) {
+		odd.changed++ // the last instant
 	}
 	// A restart begins a counter with a later start time, observed later. One with an
 	// earlier start time that is first observed after a later one has ended is not that.
@@ -215,7 +266,7 @@ func contributions(pts []source.Point, c *Counting, res *Result, odd *oddities) 
 // it was first observed, or reports no start: part of it may be older usage. A zero Start
 // is day 0001-01-01, so it counts as earlier.
 func (o *oddities) first(p source.Point) {
-	if p.Value == 0 || day(p.Start) >= metricDay(p.Time) {
+	if p.Value == 0 || day(p.Start) >= usageDay(p.Time) {
 		return
 	}
 	o.early++

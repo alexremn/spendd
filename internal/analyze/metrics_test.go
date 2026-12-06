@@ -147,6 +147,7 @@ func TestMetricUsage(t *testing.T) {
 			points:   []source.Point{delta(minute(0), 100), delta(minute(0), 100), delta(minute(1), 50)},
 			want:     []record{metricTotal(svcA, "2026-11-10", source.Tokens{Input: 150})},
 			counting: Counting{PointsCounted: 2, DuplicatePoints: 1},
+			warning:  []string{"1 metric points", "undercounted", "service.instance.id"},
 		},
 		{
 			name:     "delta points for one interval with different values are both counted",
@@ -162,6 +163,7 @@ func TestMetricUsage(t *testing.T) {
 			},
 			want:     []record{metricTotal(svcA, "2026-11-10", source.Tokens{Input: 250})},
 			counting: Counting{PointsCounted: 2, DuplicatePoints: 2},
+			warning:  []string{"2 metric points", "undercounted", "service.instance.id"},
 		},
 		{
 			name: "series are differenced separately",
@@ -207,6 +209,25 @@ func TestMetricUsage(t *testing.T) {
 			points:   []source.Point{delta(minute(0), 100), legacy(delta(minute(0), 100), svcA)},
 			want:     []record{metricTotal(svcA, "2026-11-10", source.Tokens{Input: 100})},
 			counting: Counting{PointsCounted: 1, PointsNotSelected: 1},
+			warning:  []string{`service "a"`, `"openai"`, source.MetricTokenUsageLegacy},
+		},
+		{
+			name: "deprecated input and output are kept where the current family reports only cache reads",
+			points: []source.Point{
+				withKind(delta(minute(0), 200), source.KindCacheRead),
+				legacy(delta(minute(0), 1000), svcA), legacy(withKind(delta(minute(0), 500), source.KindOutput), svcA),
+			},
+			want:     []record{metricTotal(svcA, "2026-11-10", source.Tokens{Input: 1000, Output: 500, CacheRead: 200})},
+			counting: Counting{PointsCounted: 3, DeprecatedPoints: 2},
+		},
+		{
+			name: "deprecated family is dropped only for the kinds the current one reports",
+			points: []source.Point{
+				delta(minute(0), 100),
+				legacy(delta(minute(0), 100), svcA), legacy(withKind(delta(minute(0), 40), source.KindOutput), svcA),
+			},
+			want:     []record{metricTotal(svcA, "2026-11-10", source.Tokens{Input: 100, Output: 40})},
+			counting: Counting{PointsCounted: 2, PointsNotSelected: 1, DeprecatedPoints: 1},
 			warning:  []string{`service "a"`, `"openai"`, source.MetricTokenUsageLegacy},
 		},
 		{
@@ -331,12 +352,19 @@ func TestMetricUsageCounterRestarts(t *testing.T) {
 			input: -1, decreases: 2,
 		},
 		{
+			name:   "the same instant with another value is another process, counted in full",
+			points: []source.Point{cumulative(1, sA, minute(0), 10), cumulative(1, sA, minute(0), 15)},
+			input:  10 + 15,
+		},
+		{
+			// Two processes with one start time and aligned timestamps: each value continues
+			// the value of the same rank at the previous instant.
 			name: "the same instant with different values is processed in value order",
 			points: []source.Point{
 				cumulative(1, sA, minute(1), 1000), cumulative(1, sA, minute(2), 2000),
 				cumulative(1, sA, minute(1), 500), cumulative(1, sA, minute(2), 900),
 			},
-			input: 500 + 500 + 900 + 1100, decreases: 1,
+			input: 1000 + 500 + (2000 - 1000) + (900 - 500),
 		},
 	}
 	for _, tt := range tests {
@@ -362,6 +390,92 @@ func TestMetricUsageCounterRestarts(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMetricUsageSharedSeriesWarnings(t *testing.T) {
+	const (
+		sameInstant = "different values at the same instant"
+		noStart     = "no start time"
+		changed     = "the number of values changed"
+	)
+	s := minute(-1)
+	tests := []struct {
+		name   string
+		points []source.Point
+		phrase string
+		count  int64 // 0: no warning with phrase
+	}{
+		{
+			name:   "two values at one instant say processes share the series",
+			points: []source.Point{cumulative(1, s, minute(0), 10), cumulative(1, s, minute(0), 15), cumulative(1, s, minute(1), 30)},
+			phrase: sameInstant, count: 1,
+		},
+		{
+			name: "processes that miss an export are named",
+			points: []source.Point{
+				cumulative(1, s, minute(0), 100), cumulative(1, s, minute(0), 10),
+				cumulative(1, s, minute(1), 101),
+				cumulative(1, s, minute(2), 102), cumulative(1, s, minute(2), 12),
+			},
+			phrase: changed, count: 2,
+		},
+		{
+			name: "the same processes at every instant are not",
+			points: []source.Point{
+				cumulative(1, s, minute(0), 10), cumulative(1, s, minute(0), 40),
+				cumulative(1, s, minute(1), 45), cumulative(1, s, minute(1), 50),
+			},
+			phrase: changed,
+		},
+		{
+			name:   "a re-delivery is not two values",
+			points: []source.Point{cumulative(1, s, minute(0), 10), cumulative(1, s, minute(0), 10)},
+			phrase: sameInstant,
+		},
+		{
+			name:   "cumulative counters without a start time are named",
+			points: []source.Point{cumulative(1, time.Time{}, minute(0), 100), cumulative(1, time.Time{}, minute(1), 150), cumulative(2, time.Time{}, minute(0), 5)},
+			phrase: noStart, count: 2,
+		},
+		{
+			name:   "cumulative counters with a start time are not",
+			points: []source.Point{cumulative(1, s, minute(0), 100), cumulative(1, s, minute(1), 150)},
+			phrase: noStart,
+		},
+		{
+			name:   "delta points without a start time are not",
+			points: []source.Point{point(1, time.Time{}, minute(0), 100, false)},
+			phrase: noStart,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, ws := convert(t, tt.points)
+			if tt.count == 0 {
+				noWarningWith(t, ws, tt.phrase)
+				return
+			}
+			if w := warningWith(t, ws, tt.phrase); !hasNumber(w, tt.count) || !strings.Contains(w, "service.instance.id") {
+				t.Errorf("warning %q does not name %d and service.instance.id", w, tt.count)
+			}
+		})
+	}
+}
+
+func TestRunDeprecatedMetricsNextToCurrentCacheReads(t *testing.T) {
+	// The current family reports only cache reads; the deprecated one input and output.
+	// Both are counted, and the cache reads fit inside the input, so the spec convention holds.
+	b := withPoints(&source.Batch{},
+		legacy(metricPoint(svcA, source.KindInput, 1000), svcA),
+		legacy(metricPoint(svcA, source.KindOutput, 500), svcA),
+		metricPoint(svcA, source.KindCacheRead, 200),
+	)
+	res := run(t, b, Options{})
+	want := map[pricing.TokenType]int64{pricing.Input: 800, pricing.CacheRead: 200, pricing.Output: 500}
+	if got := tokensByType(res.Rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("tokens = %v, want %v", got, want)
+	}
+	noWarningWith(t, res.Warnings, "exclude cached or reasoning tokens")
 }
 
 func TestMetricUsageBackwardsStart(t *testing.T) {

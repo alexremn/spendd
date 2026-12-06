@@ -1328,6 +1328,42 @@ func TestRejectedRequestsMakeTheResultIncomplete(t *testing.T) {
 	}
 }
 
+func TestRedeliveredSpanCopiesThatDisagree(t *testing.T) {
+	const phrase = "re-delivered with different content"
+	low, high := span(1, 0, "chat", 100, 10), span(1, 0, "chat", 999, 10)
+	for _, tt := range []struct {
+		name  string
+		batch *source.Batch
+	}{
+		{"lower copy first", batch(low, high)},
+		{"higher copy first", batch(high, low)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			res := run(t, tt.batch, Options{})
+			if got := inputByService(res.Rows); got["a"] != 999 {
+				t.Errorf("input = %v, want the copy with the most tokens (999) whatever the order", got)
+			}
+			if w := warningWith(t, res.Warnings, phrase); !hasNumber(w, 1) {
+				t.Errorf("warning %q does not name 1 span", w)
+			}
+		})
+	}
+	t.Run("identical copies are not warned about", func(t *testing.T) {
+		noWarningWith(t, run(t, batch(low, low), Options{}).Warnings, phrase)
+	})
+}
+
+func TestSpanEndingAtMidnightBooksOnTheDayThatEnded(t *testing.T) {
+	midnight := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)
+	s := span(1, 0, "chat", 100, 10)
+	s.End = midnight
+	for _, r := range run(t, batch(s), Options{}).Rows {
+		if r.Day != "2026-03-01" {
+			t.Errorf("row booked on %s, want 2026-03-01", r.Day)
+		}
+	}
+}
+
 func TestRowsAreDeterministic(t *testing.T) {
 	var spans []source.Span
 	for i := byte(1); i <= 40; i++ {

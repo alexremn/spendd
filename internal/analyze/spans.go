@@ -66,7 +66,7 @@ type selection struct {
 // caller spent the money, and a shared gateway must not absorb every team's cost.
 func selectSpans(b *source.Batch, c *Counting, warn *warnings) selection {
 	sel := selection{services: map[source.Resource]bool{}}
-	for _, s := range uniqueSpans(b.Spans, c) {
+	for _, s := range uniqueSpans(b.Spans, c, warn) {
 		if s.Operation == opFetchResponse {
 			c.AggregateSpans++
 			continue
@@ -132,21 +132,57 @@ func topmost(above []int) []int {
 	return top
 }
 
-// uniqueSpans drops exact re-deliveries: the same trace and span ID again.
-func uniqueSpans(spans []source.Span, c *Counting) []source.Span {
-	seen := make(map[spanKey]bool, len(spans))
+// uniqueSpans drops re-deliveries: the same trace and span ID again. Copies that disagree
+// are reduced to one that does not depend on the order of the input: the one reporting
+// the most tokens, so that a copy exported again with its usage filled in is not lost. A
+// warning counts the spans whose copies disagree.
+func uniqueSpans(spans []source.Span, c *Counting, warn *warnings) []source.Span {
+	at := make(map[spanKey]int, len(spans))
+	disagree := map[spanKey]bool{}
 	unique := make([]source.Span, 0, len(spans))
 	for _, s := range spans {
 		k := spanKey{s.Trace, s.Span}
-		if seen[k] {
-			c.DuplicateSpans++
+		i, seen := at[k]
+		if !seen {
+			at[k] = len(unique)
+			unique = append(unique, s)
 			continue
 		}
-		seen[k] = true
-		unique = append(unique, s)
+		c.DuplicateSpans++
+		if d := compareCopies(s, unique[i]); d != 0 {
+			disagree[k] = true
+			if d > 0 {
+				unique[i] = s
+			}
+		}
+	}
+	if len(disagree) > 0 {
+		warn.add(fmt.Sprintf("%d spans were re-delivered with different content (same trace and span ID); the copy reporting the most tokens was counted", len(disagree)))
 	}
 	c.UsageSpans = len(unique)
 	return unique
+}
+
+// compareCopies orders two copies of one span: by total tokens first, then by every other
+// field, so that the copy kept does not depend on which arrived first.
+func compareCopies(a, b source.Span) int {
+	total := func(t source.Tokens) int64 { return t.Input + t.Output + t.CacheRead + t.CacheWrite + t.Reasoning }
+	flag := func(v bool) int {
+		if v {
+			return 1
+		}
+		return 0
+	}
+	ta, tb := a.Tokens, b.Tokens
+	return cmp.Or(
+		cmp.Compare(total(ta), total(tb)), cmp.Compare(ta.Input, tb.Input), cmp.Compare(ta.Output, tb.Output),
+		cmp.Compare(ta.CacheRead, tb.CacheRead), cmp.Compare(ta.CacheWrite, tb.CacheWrite), cmp.Compare(ta.Reasoning, tb.Reasoning),
+		a.End.Compare(b.End), a.Start.Compare(b.Start), bytes.Compare(a.Parent[:], b.Parent[:]),
+		compareResources(a.Resource, b.Resource), bytes.Compare(a.Emitter[:], b.Emitter[:]),
+		cmp.Compare(a.Operation, b.Operation), cmp.Compare(a.Provider, b.Provider),
+		cmp.Compare(a.RequestModel, b.RequestModel), cmp.Compare(a.ResponseModel, b.ResponseModel),
+		cmp.Compare(a.ResponseID, b.ResponseID), cmp.Compare(flag(a.Deprecated), flag(b.Deprecated)),
+	)
 }
 
 // usageAbove returns, for each usage span, the index of the nearest usage span among its
@@ -156,8 +192,10 @@ func uniqueSpans(spans []source.Span, c *Counting) []source.Span {
 func usageAbove(links []source.Link, spans []source.Span) []int {
 	parent := make(map[spanKey][8]byte, len(links))
 	for _, l := range links {
+		// A re-delivered span may name another parent: the larger ID is taken, whatever
+		// the order of the input.
 		k := spanKey{l.Trace, l.Span}
-		if _, ok := parent[k]; !ok {
+		if p, ok := parent[k]; !ok || bytes.Compare(l.Parent[:], p[:]) > 0 {
 			parent[k] = l.Parent
 		}
 	}
