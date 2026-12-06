@@ -1,4 +1,4 @@
-package attribution
+package glob
 
 import (
 	"regexp"
@@ -52,15 +52,38 @@ func TestPattern_Match(t *testing.T) {
 		{"*/c", "a/b/c", true},
 		{"a/*/c", "a/b/c", true},
 		{"a/*/c", "a/c", false},
+		{`a\*`, `a\x`, true},
+		{`a\*`, "a*", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.pattern+"~"+tt.value, func(t *testing.T) {
 			// Act
-			got := compile(tt.pattern).match(tt.value)
+			got := Compile(tt.pattern).Match(tt.value)
 
 			// Assert
 			if got != tt.want {
-				t.Errorf("compile(%q).match(%q) = %v, want %v", tt.pattern, tt.value, got, tt.want)
+				t.Errorf("Compile(%q).Match(%q) = %v, want %v", tt.pattern, tt.value, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPattern_IsLiteral(t *testing.T) {
+	tests := []struct {
+		pattern string
+		literal bool
+	}{
+		{"http_requests_total", true},
+		{"", true},
+		{"a?c[d]", true},
+		{"debug_*", false},
+		{"*", false},
+		{`a\*`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.pattern, func(t *testing.T) {
+			if got := Compile(tt.pattern).IsLiteral(); got != tt.literal {
+				t.Errorf("Compile(%q).IsLiteral() = %v, want %v", tt.pattern, got, tt.literal)
 			}
 		})
 	}
@@ -92,8 +115,12 @@ func FuzzMatch(f *testing.F) {
 		if err != nil {
 			t.Skip()
 		}
-		if got, want := compile(pattern).match(value), re.MatchString(value); got != want {
-			t.Errorf("compile(%q).match(%q) = %v, regexp %s says %v", pattern, value, got, re, want)
+		p := Compile(pattern)
+		if got, want := p.Match(value), re.MatchString(value); got != want {
+			t.Errorf("Compile(%q).Match(%q) = %v, regexp %s says %v", pattern, value, got, re, want)
+		}
+		if p.IsLiteral() == strings.Contains(pattern, "*") {
+			t.Errorf("Compile(%q).IsLiteral() = %v", pattern, p.IsLiteral())
 		}
 	})
 }

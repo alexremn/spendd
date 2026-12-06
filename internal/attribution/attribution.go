@@ -3,7 +3,6 @@
 package attribution
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -11,7 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
+	"github.com/alexremn/spendd/internal/glob"
+	"github.com/alexremn/spendd/internal/strictyaml"
 )
 
 const (
@@ -35,7 +35,7 @@ type rule struct {
 // cond holds when the item's value for key matches any of the patterns.
 type cond struct {
 	key      string
-	patterns []pattern
+	patterns []glob.Pattern
 }
 
 type fileDoc struct {
@@ -58,11 +58,8 @@ func Load(r io.Reader) (*Rules, error) {
 	if len(data) > maxFileBytes {
 		return nil, fmt.Errorf("attribution rules exceed %d bytes", maxFileBytes)
 	}
-	if err := rejectAliases(data); err != nil {
-		return nil, fmt.Errorf("attribution rules: %w", err)
-	}
 	var doc fileDoc
-	if err := decodeStrict(data, &doc); err != nil {
+	if err := strictyaml.Decode(data, &doc); err != nil {
 		return nil, fmt.Errorf("attribution rules: %w", err)
 	}
 	if doc.Version != supportedVersion {
@@ -70,6 +67,9 @@ func Load(r io.Reader) (*Rules, error) {
 	}
 	if len(doc.Rules) > maxRules {
 		return nil, fmt.Errorf("attribution rules: %d rules exceed the limit of %d", len(doc.Rules), maxRules)
+	}
+	if err := checkOwner(doc.Default); err != nil {
+		return nil, fmt.Errorf("attribution rules: default: %w", err)
 	}
 	out := &Rules{rules: make([]rule, 0, len(doc.Rules)), fallback: doc.Default}
 	keys := make(map[string]struct{})
@@ -87,55 +87,12 @@ func Load(r io.Reader) (*Rules, error) {
 	return out, nil
 }
 
-// rejectAliases refuses YAML aliases: every alias of a pattern list is
-// decoded and matched again, so a small file could multiply the patterns
-// Owner scans for every item.
-func rejectAliases(data []byte) error {
-	var tree yaml.Node
-	if err := yaml.Unmarshal(data, &tree); err != nil {
-		return err
-	}
-	if a := findAlias(&tree); a != nil {
-		return fmt.Errorf("line %d: YAML aliases are not supported", a.Line)
-	}
-	return nil
-}
-
-// findAlias recurses at most as deep as the YAML parser's own depth limit.
-func findAlias(n *yaml.Node) *yaml.Node {
-	if n.Kind == yaml.AliasNode {
-		return n
-	}
-	for _, c := range n.Content {
-		if a := findAlias(c); a != nil {
-			return a
-		}
-	}
-	return nil
-}
-
-func decodeStrict(data []byte, v any) error {
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	if err := dec.Decode(v); err != nil {
-		if errors.Is(err, io.EOF) {
-			return errors.New("empty document")
-		}
-		return err
-	}
-	var next yaml.Node
-	switch err := dec.Decode(&next); {
-	case err == nil:
-		return errors.New("multiple YAML documents, want one")
-	case !errors.Is(err, io.EOF):
-		return fmt.Errorf("after the first document: %w", err)
-	}
-	return nil
-}
-
 func compileRule(d *ruleDoc) (rule, error) {
 	if strings.TrimSpace(d.Owner) == "" {
 		return rule{}, errors.New("owner must not be empty")
+	}
+	if err := checkOwner(d.Owner); err != nil {
+		return rule{}, fmt.Errorf("owner: %w", err)
 	}
 	if len(d.Match) == 0 {
 		return rule{}, errors.New("match must not be empty")
@@ -150,16 +107,25 @@ func compileRule(d *ruleDoc) (rule, error) {
 		if len(patterns) == 0 {
 			return rule{}, fmt.Errorf("match key %q has no patterns", key)
 		}
-		c := cond{key: key, patterns: make([]pattern, 0, len(patterns))}
+		c := cond{key: key, patterns: make([]glob.Pattern, 0, len(patterns))}
 		for _, p := range patterns {
 			if p == "" {
 				return rule{}, fmt.Errorf("match key %q has an empty pattern", key)
 			}
-			c.patterns = append(c.patterns, compile(p))
+			c.patterns = append(c.patterns, glob.Compile(p))
 		}
 		conds = append(conds, c)
 	}
 	return rule{owner: d.Owner, conds: conds}, nil
+}
+
+// checkOwner refuses an owner longer than a name of a report may be: a
+// report built with these rules could not be read back.
+func checkOwner(owner string) error {
+	if len(owner) > maxNameBytes {
+		return fmt.Errorf("%d bytes long, more than the limit of %d", len(owner), maxNameBytes)
+	}
+	return nil
 }
 
 // Owner returns the owner of the item whose values are returned by lookup.
@@ -193,7 +159,7 @@ func (c *cond) matches(value string) bool {
 		return false
 	}
 	for i := range c.patterns {
-		if c.patterns[i].match(value) {
+		if c.patterns[i].Match(value) {
 			return true
 		}
 	}

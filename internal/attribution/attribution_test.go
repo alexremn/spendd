@@ -188,6 +188,9 @@ func TestLoad_RejectsInvalidFiles(t *testing.T) {
 		{"multiple documents", "version: 1\n---\nversion: 1\n", []string{"multiple"}},
 		{"malformed second document", "version: 1\n---\nversion: [\n", []string{"after the first document"}},
 		{"empty input", "", []string{"empty"}},
+		{"long owner", "version: 1\nrules:\n" + ok + "  - owner: " + strings.Repeat("o", 1025) + "\n    match: {k: [v]}\n",
+			[]string{"rule 2", "owner", "1025 bytes", "limit of 1024"}},
+		{"long default", "version: 1\ndefault: " + strings.Repeat("d", 1025) + "\nrules: []\n", []string{"default", "1025 bytes", "limit of 1024"}},
 		{"syntax error", "version: [\n", []string{"attribution rules"}},
 	}
 	for _, tt := range tests {

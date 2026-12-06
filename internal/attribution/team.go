@@ -2,9 +2,16 @@ package attribution
 
 import "strings"
 
-// attribution.go and pattern.go, with their tests, are copied unchanged from cardinalityd
-// (internal/attribution at commit 6dbe4bc), so that both tools read the same teams.yaml.
-// Keep them identical and put what only spendd needs in this file.
+// attribution.go and its test are copied from cardinalityd (internal/attribution at commit
+// b3171ff), with internal/glob and internal/strictyaml, so that both tools read the same
+// teams.yaml. Keep them identical and put what only spendd needs in this file. They differ
+// from cardinalityd only where cardinalityd imports its own packages:
+//   - the module path in the imports;
+//   - checkOwner uses maxNameBytes below instead of source.MaxNameBytes, and formats numbers
+//     with %d instead of output.Count, so its test expects "1025 bytes" for "1,025 bytes".
+
+// maxNameBytes is the longest owner a rule may name: cardinalityd's source.MaxNameBytes.
+const maxNameBytes = 1024
 
 // Unassigned is the team of a resource that no rule matches when the file names no default.
 const Unassigned = "(unassigned)"
