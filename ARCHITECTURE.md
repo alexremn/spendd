@@ -28,9 +28,9 @@ spendd is a stateless CLI: OTLP in, cost statement out. No server, no database, 
 | `internal/glob`, `internal/strictyaml` | `teams.yaml` patterns; strict YAML (no aliases, one document) | — |
 | `internal/gpu` | interface only (no collector yet) | — |
 
-Library-first: every package is usable without the CLI. The layout follows the fallback in the
-brief, because `cardinalityd` did not exist yet when it was chosen. `internal/attribution`,
-`internal/glob` and `internal/strictyaml` are cardinalityd's packages at commit `b3171ff`, copied
+Library-first: every package is usable without the CLI. The layout was chosen before
+`cardinalityd` existed. `internal/attribution`,
+`internal/glob` and `internal/strictyaml` are cardinalityd's packages at release `v0.2.1`, copied
 and not imported. `glob` and `strictyaml` are unchanged; `attribution.go` differs only where it
 used cardinalityd-only packages, and `team.go` lists those differences and holds what only spendd
 needs.

@@ -2,8 +2,8 @@ package attribution
 
 import "strings"
 
-// attribution.go and its test are copied from cardinalityd (internal/attribution at commit
-// b3171ff), with internal/glob and internal/strictyaml, so that both tools read the same
+// attribution.go and its test are copied from cardinalityd (internal/attribution at release
+// v0.2.1), with internal/glob and internal/strictyaml, so that both tools read the same
 // teams.yaml. Keep them identical and put what only spendd needs in this file. They differ
 // from cardinalityd only where cardinalityd imports its own packages:
 //   - the module path in the imports;

@@ -42,6 +42,23 @@ func Decode(data []byte, v any) error {
 	return nil
 }
 
+// Int is an integer that must be written as one: the YAML library decodes
+// 1.9 into a Go int as 1, so a version field of int would accept it.
+type Int int
+
+// UnmarshalYAML accepts a scalar the YAML library resolves as an integer.
+func (n *Int) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!int" {
+		return fmt.Errorf("line %d: %s is not an integer", node.Line, found(node.ShortTag(), node.Value))
+	}
+	var v int
+	if err := node.Decode(&v); err != nil {
+		return err
+	}
+	*n = Int(v)
+	return nil
+}
+
 // The messages of the YAML library that name the Go types a file decodes
 // into, which mean nothing to the person who wrote the file.
 var (

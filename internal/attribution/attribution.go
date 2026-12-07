@@ -39,9 +39,9 @@ type cond struct {
 }
 
 type fileDoc struct {
-	Version int       `yaml:"version"`
-	Default string    `yaml:"default"`
-	Rules   []ruleDoc `yaml:"rules"`
+	Version strictyaml.Int `yaml:"version"`
+	Default string         `yaml:"default"`
+	Rules   []ruleDoc      `yaml:"rules"`
 }
 
 type ruleDoc struct {

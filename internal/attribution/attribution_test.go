@@ -169,6 +169,7 @@ func TestLoad_RejectsInvalidFiles(t *testing.T) {
 		want []string
 	}{
 		{"future version", "version: 2\nrules: []\n", []string{"version 2"}},
+		{"fractional version", "version: 1.9\nrules: []\n", []string{"line 1", "`1.9` is not an integer"}},
 		{"missing version", "rules: []\n", []string{"version 0"}},
 		{"empty owner", "version: 1\nrules:\n" + ok + "  - owner: \"\"\n    match: {k: [v]}\n", []string{"rule 2", "owner"}},
 		{"blank owner", "version: 1\nrules:\n  - owner: \"  \"\n    match: {k: [v]}\n", []string{"rule 1", "owner"}},
