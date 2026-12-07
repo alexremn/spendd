@@ -11,10 +11,14 @@ spendd is pre-1.0. Only the latest tagged release receives security fixes.
 
 ## Reporting a Vulnerability
 
-Please report security issues **privately** via GitHub Security Advisories
-("Report a vulnerability" on the repository's Security tab).
-
+Report it privately through GitHub: **Security → Report a vulnerability** on this repository
+([private vulnerability reporting](https://github.com/alexremn/spendd/security/advisories/new)).
 Do **not** open a public issue for a vulnerability.
+
+Say which version, command and source you used, what an attacker controls (a span or metric
+attribute, an OTLP request, `teams.yaml`, a price table, a billing export), and what they gain.
+A reproduction helps most. You will get an answer within a week; a fix and an advisory follow
+once the problem is confirmed.
 
 ## Scope
 

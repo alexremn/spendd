@@ -3,13 +3,25 @@
 Thanks for helping. spendd puts numbers in front of people who pay bills, so getting a
 total right, and saying loudly when it cannot be right, matters more than features.
 
+## Before you start
+
+- For a bug, open an issue with the command, the source and the output. For a total that looks
+  wrong, use the "Wrong total" template: say which instrumentation library emitted the telemetry
+  and what you compared it with. A small OTLP file that reproduces it helps most; remove every
+  prompt, completion and other piece of content from it first.
+- For a feature or a behaviour change, open an issue first, so we can agree on the shape before
+  you write the code. The JSON output (`spendd/v1alpha1`), the FOCUS-style columns, `teams.yaml`,
+  the price table format and the exit codes are public contracts, and changes to them are made
+  with care.
+- For a vulnerability, do not open an issue: see [SECURITY.md](SECURITY.md).
+
 ## Development
 
 Everything runs in Docker; no Go toolchain on the host. The Go image is pinned by digest
 in the Makefile (`GO_IMAGE`).
 
 ```bash
-make check                 # the gate: gofmt, vet, staticcheck, tests with -race
+make check                 # the gate: gofmt, vet, staticcheck, tests with -race, shellcheck, actionlint
 make test                  # tests only; PKG=./internal/source/... narrows it
 make fmt FILES="a.go dir/" # gofmt your own files only
 make golden-update         # regenerate golden files after an intended output change
@@ -29,8 +41,22 @@ make dist                  # release archives + checksums.txt in dist/
   where a test checks that content is never read.
 - Review golden-file diffs as carefully as code: they are the output users see.
 
-## Commits & PRs
+Design and the reasons behind it: [ARCHITECTURE.md](ARCHITECTURE.md); how the project got here:
+[docs/design/](docs/design/).
 
-- Conventional commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`, `ci:`).
+## Pull requests
+
+- One change per pull request, with a test that fails without it.
+- Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/):
+  `feat: …`, `fix: …`, `docs: …`, `test: …`, `ci: …`, `chore: …`.
+- Update the README or the docs when the behaviour a user sees changes, and add a line to the
+  `Unreleased` section of [CHANGELOG.md](CHANGELOG.md).
+- No new dependency without a reason; ARCHITECTURE.md justifies each one.
 - CI must be green before review.
-- By contributing you agree your contribution is licensed under Apache-2.0.
+
+By contributing, you agree that your contribution is licensed under the
+[Apache License 2.0](LICENSE), as the rest of the project is.
+
+## Code of conduct
+
+Participation is governed by the [Code of Conduct](CODE_OF_CONDUCT.md).
