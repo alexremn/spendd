@@ -8,3 +8,5 @@ testdata
 coverage.out
 *.test
 *.out
+docs
+tools

@@ -5,6 +5,8 @@
 GO_IMAGE   ?= golang:1.27.4@sha256:5e8afd493a7124a8586e134d9b532731161d4b9becf9dee5a5956b107426f93d
 STATICCHECK ?= honnef.co/go/tools/cmd/staticcheck@v0.8.2
 GOVULNCHECK ?= golang.org/x/vuln/cmd/govulncheck@v1.9.0
+SHELLCHECK_IMAGE ?= koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
+ACTIONLINT_IMAGE ?= rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
 PKG         ?= ./...
 FILES       ?= .
 FUZZTIME    ?= 30s
@@ -27,7 +29,7 @@ DOCKER := docker run --rm \
 	-e GOFLAGS=-buildvcs=false \
 	$(GO_IMAGE)
 
-.PHONY: build test cover fmt fmt-check vet lint vuln check golden-update tidy demo fuzz dist image image-check clean
+.PHONY: build test cover fmt fmt-check vet lint lint-ci vuln check golden-update tidy demo fuzz dist image image-check clean
 
 build: ## cross-compile a static binary for this host into bin/spendd
 	$(DOCKER) env CGO_ENABLED=0 GOOS=$(HOST_OS) GOARCH=$(HOST_ARCH) \
@@ -54,7 +56,11 @@ lint:
 vuln: ## known vulnerabilities in the code paths we call (needs network)
 	$(DOCKER) go run $(GOVULNCHECK) ./...
 
-check: fmt-check vet lint test ## the gate: run before every commit
+check: fmt-check vet lint test lint-ci ## the gate: run before every commit
+
+lint-ci: ## shellcheck the scripts, actionlint the workflows
+	docker run --rm -v "$(CURDIR)":/src:ro -w /src $(SHELLCHECK_IMAGE) scripts/*.sh tools/*.sh
+	docker run --rm -v "$(CURDIR)":/src:ro -w /src $(ACTIONLINT_IMAGE) .github/workflows/*.yml
 
 golden-update: ## regenerate golden files after an intended output change
 	$(DOCKER) go test -count=1 ./internal/cli -run Golden -update
