@@ -1,8 +1,8 @@
-# PLAN — spendd spike
+# Spike plan
 
 Goal: a 2-minute demo on fixture data that answers "which team, service and model spent what on
 LLM tokens, and how much of the invoice is unattributed?" Design decisions live in
-[ARCHITECTURE.md](ARCHITECTURE.md); market position in [LANDSCAPE.md](LANDSCAPE.md).
+[ARCHITECTURE.md](../../ARCHITECTURE.md); market position in [landscape.md](landscape.md).
 
 ## Decisions taken up front
 
@@ -12,10 +12,10 @@ LLM tokens, and how much of the invoice is unattributed?" Design decisions live 
 | CLI | stdlib `flag`, subcommands `analyze`, `reconcile`, `version` | three commands do not need a framework |
 | Money | `math/big.Rat` | exact and order-independent → deterministic golden files |
 | Semconv pin | commit SHA of `semantic-conventions-genai` | upstream has no release yet |
-| Token metric | new `gen_ai.client.inference.usage.*` counters first, `gen_ai.client.token.usage` as deprecated fallback | the brief's metric was removed from the pinned spec |
+| Token metric | new `gen_ai.client.inference.usage.*` counters first, `gen_ai.client.token.usage` as deprecated fallback | the original spec's metric was removed from the pinned spec |
 | Billing export | Anthropic cost report JSON + a normalised CSV | best-documented provider export has no CSV; the CSV schema is ours so nothing is guessed |
 | FOCUS | v1.4 columns + `x_` columns | latest ratified; 1.5 (AI columns) is only a candidate |
-| `teams.yaml` | cardinalityd's format: its `internal/attribution` copied unchanged | one file format for both tools; copied, not imported, as the brief asks. The spike began with its own format because cardinalityd did not exist yet |
+| `teams.yaml` | cardinalityd's format: its `internal/attribution` copied unchanged | one file format for both tools; copied, not imported, as the original spec asks. The spike began with its own format because cardinalityd did not exist yet |
 | Toolchain | everything through `make` in Docker | no host Go |
 
 ## Milestones
@@ -40,9 +40,9 @@ Each ends with `make check` green and a commit.
    content canary.
    → verify: `make check`; `make golden-update` regenerates.
 8. **Hardening** — Go + security review, fix findings, fuzz the decoders briefly.
-9. **Exit** — `make demo`, README, NEXT.md.
+9. **Exit** — `make demo`, README, [spike-result.md](spike-result.md).
 
-## Out of scope (per brief)
+## Out of scope (per the original spec)
 
 GPU collection (interface only), `spendd diff` / budgets, serve mode, UI, enforcement, any storage
 of prompt or completion content.

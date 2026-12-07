@@ -1,10 +1,10 @@
 # Validation lab — plan
 
-Status: **waiting for OK**. Nothing here has called a paid API. Versions and library behaviour
+Status: **built, not yet run**. Nothing here has called a paid API. Versions and library behaviour
 were checked against PyPI, registries and source on 2026-11-14; anything marked *unverified* is
 read from source but not yet run, and the preflight run settles it for a few cents.
 
-## What you are approving
+## What a run costs and touches
 
 - **Spend:** about $2.20 expected, $11.40 if every call hits every limit, **$15 hard cap** enforced
   by the traffic driver. One paid step per command; none runs without you.
@@ -216,13 +216,14 @@ Three independent numbers per day and model:
 | Bill | model, day, token type | ground truth for dollars |
 
 Ledger against bill checks the lab itself. spendd against ledger shows which hazard breaks
-counting, per service. spendd against bill is the NEXT.md criterion.
+counting, per service. spendd against bill is the criterion in
+[docs/design/spike-result.md](../docs/design/spike-result.md).
 
-Pass, from NEXT.md: span-derived cost within about 10% of the bill per model and day, or spendd
+Pass, from that document: span-derived cost within about 10% of the bill per model and day, or spendd
 explains the gap; and the libraries emit `gen_ai.response.id`, cache and reasoning counts, and a
 usable `service.name` on both signals.
 
-## What I expect to break
+## What is expected to break
 
 Read from library source, to be confirmed or refuted by the run:
 
@@ -290,23 +291,23 @@ lab/
 | `make lab-reconcile` | no | spendd in three modes against ledger and bill; writes the aggregates. |
 | `make lab-down` | no | Stop and remove the stack. |
 
-1. On OK: preflight, fix wiring, day 1. Then build `lab-bill`, `lab-reconcile` and the
+1. Preflight, fix wiring, day 1. Then build `lab-bill`, `lab-reconcile` and the
    `anthropic-analytics-cost` format against the first real responses.
 2. Day 2 on a later UTC date, once the day 1 bill has arrived and agrees with the ledger. Until
    `lab-bill` exists, write `lab/.work/bill/day1.ok` by hand after checking; the driver refuses
    day 2 without it, and day 3 without `day2.ok`. The bill usually lands within 4 hours and can
    take 24, so day 2 may slip a day. Then day 3.
 3. Bill polls after each day; reconcile once day 3 is covered by `data_refreshed_at`.
-4. Fixes with fixtures from the real capture, then `docs/VALIDATION.md` and the NEXT.md verdict.
+4. Fixes with fixtures from the real capture, then `docs/VALIDATION.md` and the verdict in `docs/design/spike-result.md`.
 
 Built and passing without a key: `lab-build`, `lab-test`, `lab-selftest`, `lab-check`,
 `lab-preflight` and `lab-run` (both refuse to start without `lab/.env`). Not built yet:
 `lab-bill`, `lab-reconcile`, the fixture sanitizer.
 
-## Decisions I made that you may want to reverse
+## Decisions worth revisiting
 
 - **Strands for the agent**, not Pydantic AI. Strands puts summed usage on the parent span under
-  the standard names, which is the hazard in the brief; Pydantic AI 2.68 uses separate
+  the standard names, which is the hazard spendd must handle; Pydantic AI 2.68 uses separate
   `gen_ai.aggregated_usage.*` names by default, so it would pass without testing anything.
 - **Refusal fallbacks are off.** A fallback would serve a request with a different model through
   the beta endpoint, which the instrumentations may not wrap, and would add unplanned bill rows.

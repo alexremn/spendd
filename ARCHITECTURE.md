@@ -35,6 +35,13 @@ and not imported. `glob` and `strictyaml` are unchanged; `attribution.go` differ
 used cardinalityd-only packages, and `team.go` lists those differences and holds what only spendd
 needs.
 
+Two dependencies besides the standard library, both direct:
+
+| Module | Why |
+|---|---|
+| `go.opentelemetry.io/collector/pdata` | The Collector's own OTLP decoder for protobuf and JSON (hex trace IDs, int64 as strings, every value type). Decoding OTLP by hand is where a cost tool goes quietly wrong. |
+| `go.yaml.in/yaml/v3` | `teams.yaml` and price tables, through `internal/strictyaml` (one document, no aliases, unknown keys refused). The maintained fork of `gopkg.in/yaml.v3`, which cardinalityd uses too. |
+
 ## Privacy invariant
 
 **Prompt and completion content is never copied, logged or written.** `source` extracts only the

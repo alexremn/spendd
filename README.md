@@ -1,13 +1,23 @@
 # spendd
 
+[![release](https://img.shields.io/github/v/release/alexremn/spendd?sort=semver&color=blue)](https://github.com/alexremn/spendd/releases)
+[![CI](https://github.com/alexremn/spendd/actions/workflows/ci.yml/badge.svg)](https://github.com/alexremn/spendd/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/alexremn/spendd.svg)](https://pkg.go.dev/github.com/alexremn/spendd)
+[![License](https://img.shields.io/github/license/alexremn/spendd)](LICENSE)
+
 AI spend attribution from the telemetry you already emit.
 
 `spendd` reads OpenTelemetry GenAI telemetry (OTLP) and answers: **which team, service and model
 spent what on LLM tokens — and how much of the provider invoice is unattributed?**
 No proxy in the request path, no SDK, no server, no database.
 
-> Status: spike. Working name. See [LANDSCAPE.md](LANDSCAPE.md) for where this sits next to
-> LiteLLM, Langfuse, OpenLIT, OpenCost, Vantage and CloudZero, and [NEXT.md](NEXT.md) for the verdict.
+> **Status: early (0.x).** Tested on synthetic fixtures, fuzzed and reviewed, but not yet
+> checked against a real provider bill or production telemetry: the [validation lab](lab/PLAN.md)
+> that will do that is built and has not run. Treat totals as estimates until you have compared
+> them with your own bill, which is what `spendd reconcile` is for. Where this sits next to
+> LiteLLM, Langfuse, OpenLIT, OpenCost, Vantage and CloudZero:
+> [docs/design/landscape.md](docs/design/landscape.md); what comes next:
+> [docs/design/spike-result.md](docs/design/spike-result.md).
 
 ```
 $ spendd analyze --teams teams.yaml traces.jsonl
@@ -22,19 +32,55 @@ Unpriced:   460,000 tokens have no price and are NOT in the total
 Counted:    7 spans counted · 2 re-delivered spans dropped · 1 agent/aggregate spans skipped · 1 wrapper spans skipped · 1 records used deprecated names
 ```
 
+![spendd analyze by team, then reconcile against an Anthropic cost report](docs/demo.gif)
+
 ## Install
 
-From the first release on, download an archive for Linux, macOS (amd64, arm64) or Windows
-(amd64) from [Releases](https://github.com/alexremn/spendd/releases), check it against `checksums.txt`
-(`sha256sum -c checksums.txt --ignore-missing`), and put `spendd` on your PATH. Or run the
-container image (distroless, non-root):
+### Homebrew
+
+macOS and Linux:
+
+```sh
+brew install alexremn/tap/spendd
+```
+
+### Binaries
+
+Download the archive for your platform from the
+[releases page](https://github.com/alexremn/spendd/releases) — linux and darwin on amd64 and
+arm64 as `.tar.gz`, windows/amd64 as `.zip` — with `checksums.txt`, then verify and unpack:
+
+```sh
+VERSION=0.1.1   # the release you downloaded
+sha256sum --ignore-missing -c checksums.txt   # macOS: shasum -a 256 --ignore-missing -c checksums.txt
+tar -xzf spendd_${VERSION}_linux_amd64.tar.gz
+./spendd --version
+```
+
+From v0.1.1, each archive also has a build provenance attestation, which shows it was built by
+this repository's release workflow from the tagged commit. With the
+[GitHub CLI](https://cli.github.com/):
+
+```sh
+gh attestation verify spendd_${VERSION}_linux_amd64.tar.gz --repo alexremn/spendd
+```
+
+Each archive holds `spendd` (`spendd.exe` on Windows), `LICENSE`, `NOTICE` and `README.md`. The
+archives are reproducible: `make dist VERSION=vX.Y.Z` on the same commit gives byte-identical
+files.
+
+### Container image
+
+Distroless and non-root, for linux/amd64 and linux/arm64:
 
 ```sh
 docker run --rm -v "$PWD":/data -w /data ghcr.io/alexremn/spendd:latest analyze traces.jsonl
 ```
 
-`go install github.com/alexremn/spendd/cmd/spendd@latest` works too and reports the module
-version; a plain `go build` reports `dev`.
+### From source
+
+`go install github.com/alexremn/spendd/cmd/spendd@latest` reports the module version; a plain
+`go build` reports `dev`.
 
 ## Try it
 
@@ -261,10 +307,11 @@ repeated here, because they are usually the explanation for a gap.
   `InvoiceIssuerName`, …) are absent, so it is not a conformant dataset. Warnings go to stderr as
   `spendd: warning: …`, so stdout stays pure CSV.
 
-## Not in the spike
+## Not yet
 
 GPU cost collection (interface only in `internal/gpu`), budgets and `spendd diff`, serve mode, UI,
-enforcement. Limits worth knowing: metric-only services have no span-level dedupe; spans of one
+enforcement, FOCUS 1.5 output; the order is in
+[docs/design/spike-result.md](docs/design/spike-result.md#next-steps-in-order). Limits worth knowing: metric-only services have no span-level dedupe; spans of one
 trace must be in the same run to be related to each other; the bill is joined by model name
 (case-insensitive, otherwise exact);
 OTLP/gRPC is not supported (use OTLP/HTTP or the Collector file exporter).

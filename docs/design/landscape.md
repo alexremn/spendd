@@ -1,4 +1,4 @@
-# LANDSCAPE — does anyone already cover the four gaps?
+# Landscape — does anyone already cover the four gaps?
 
 Research date: **2026-11-14**. Scope: LiteLLM, Langfuse, Bifrost, OpenLIT, OpenCost, Vantage, CloudZero.
 
@@ -185,13 +185,7 @@ Facts verified against primary sources on 2026-11-14 (these drive the implementa
 | FOCUS | Latest ratified **v1.4** (2026-06-04). v1.5 is a candidate recommendation, not ratified. No AI/token columns in 1.4; custom columns need the `x_` prefix; `Tokens` is a valid count unit | [FOCUS_Spec v1.4](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/tree/v1.4) |
 | Best-documented billing export | **Anthropic cost report** (`GET /v1/organizations/cost_report`, `group_by[]=description`): structured `model`, `token_type`, `cost_type`, amount in cents as a decimal string, daily UTC buckets. Marked legacy but supported; the newer Analytics API is beta. OpenAI's Costs API has no model field (model is embedded in a `line_item` string) and its CSV columns are undocumented | [API reference](https://platform.claude.com/docs/en/api/admin-api/usage-cost/get-cost-report) |
 
-Consequence for the brief: it names `gen_ai.client.token.usage` as *the* metric. spendd reads the new
+Consequence for the original spec: it named `gen_ai.client.token.usage` as *the* metric. spendd reads the new
 counters first and accepts the old histogram as a deprecated fallback, the same way it treats old
 attribute names.
 
-## Gate status
-
-The brief says to stop here for an OK. The kickoff instruction for this run was to proceed
-autonomously to an MVP, so work continued on the narrower wedge above — which is the spike scope
-as written (analyze + reconcile), minus any claim that ingestion or reconciliation alone is new.
-If the verdict above changes the direction, the cheapest pivot point is `PLAN.md`.

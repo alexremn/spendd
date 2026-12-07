@@ -1,6 +1,6 @@
-# NEXT — spike result
+# Spike result and next steps
 
-**Recommendation: conditional go, on a narrower product than the brief.** Build it as a
+**Recommendation: conditional go, on a narrower product than the original spec.** Build it as a
 stateless *reconciled AI cost statement* CLI — OTel in, FOCUS-shaped and CI-friendly out — and
 make `spendd diff` (budgets as code) the next feature. Do not position it on "proxy-less
 ingestion" or "reconciliation" alone; both exist. Before more code, run it on real telemetry from
@@ -21,9 +21,9 @@ two or three teams: everything below was proven on synthetic fixtures only.
 
 ## What was harder than expected
 
-1. **The spec moved while the brief was being written.** GenAI conventions left the core semconv
+1. **The spec moved while the original spec was being written.** GenAI conventions left the core semconv
    repository; the new one has no release, so the pin is a commit. `gen_ai.client.token.usage`,
-   the metric the brief names, is gone from it — replaced by five counters split by modality.
+   the metric the original spec names, is gone from it — replaced by five counters split by modality.
    Supporting "old and new names" turned out to mean two metric generations with different
    instrument types, not a rename table.
 2. **"Count once" is five problems, not one.** Exporter re-delivery, agent spans that sum their
@@ -52,8 +52,8 @@ two or three teams: everything below was proven on synthetic fixtures only.
    none of those dimensions. Reconciliation to within 1% will be rare; the useful outputs are the
    size and direction of the gap, and which models have no telemetry at all.
 6. **The landscape was less empty than the pitch.** See below.
-7. **cardinalityd did not exist yet** when the layout was chosen, so it follows the fallback in
-   the brief. `teams.yaml` started as spendd's own format and now is cardinalityd's: its
+7. **cardinalityd did not exist yet** when the layout was chosen, so spendd started with its own.
+   `teams.yaml` started as spendd's own format and now is cardinalityd's: its
    attribution package is copied in unchanged.
 
 ## Which gap is defensible
@@ -81,9 +81,11 @@ counting, reconciliation, and a CI gate — in something that runs without a ser
 **No-go**, if:
 
 - real instrumentation is too inconsistent to count once without per-library special cases;
-- FOCUS 1.5 (AI columns, candidate recommendation since 2026-11) plus provider-native FOCUS
-  exports make "reconciled AI cost by team" a checkbox in tools people already pay for — then
-  only gap 4 is worth keeping, as a much smaller tool.
+- FOCUS 1.5 plus provider-native FOCUS exports make "reconciled AI cost by team" a checkbox in
+  tools people already pay for — then only gap 4 is worth keeping, as a much smaller tool.
+  FOCUS 1.5 was ratified on 2026-12-03; its AI Model Billing feature describes tokens with the
+  existing cost and usage columns rather than new ones. As of 2026-12-07 neither Anthropic nor
+  OpenAI exports FOCUS, so this condition is half met.
 
 ## Next steps, in order
 
@@ -95,7 +97,9 @@ counting, reconciliation, and a CI gate — in something that runs without a ser
 3. **OpenAI reconciliation adapter** (Costs API grouped by `line_item`), then Bedrock via CUR 2.0.
 4. **Pricing dimensions**: service tier and cache TTL when telemetry carries them; a refresh
    script for the embedded table so it does not rot.
-5. **GPU collector** behind the existing interface — only if a design partner asks.
+5. **FOCUS 1.5 output**: token rows in 1.5's AI Model Billing terms instead of v1.4 columns plus
+   `x_` columns.
+6. **GPU collector** behind the existing interface — only if a design partner asks.
 
 ## Known limits of the spike
 

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Each release archive has a build provenance attestation (`gh attestation verify`), and a
+  release updates the Homebrew cask (`brew install alexremn/tap/spendd`).
+- Release notes are this file's section for the tag.
+
+### Fixed
+
+- `teams.yaml`: a fractional `version` such as `1.9` is refused instead of being read as `1`
+  (re-synced with cardinalityd v0.2.1).
+
 ## [0.1.0] - 2026-12-06
 
 ### Added
