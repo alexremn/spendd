@@ -51,7 +51,7 @@ Download the archive for your platform from the
 arm64 as `.tar.gz`, windows/amd64 as `.zip` — with `checksums.txt`, then verify and unpack:
 
 ```sh
-VERSION=0.1.1   # the release you downloaded
+VERSION=0.1.2   # the release you downloaded
 sha256sum --ignore-missing -c checksums.txt   # macOS: shasum -a 256 --ignore-missing -c checksums.txt
 tar -xzf spendd_${VERSION}_linux_amd64.tar.gz
 ./spendd --version
