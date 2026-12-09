@@ -283,6 +283,9 @@ row with an empty model and cost 0 for a day that was billed nothing. A UTF-8 BO
 Rows identical to an earlier one are summed, with a warning: check that the export was not
 concatenated twice.
 
+OpenRouter: [docs/openrouter.md](docs/openrouter.md) walks through capturing its Broadcast traces,
+pricing its model names and turning its activity API into that CSV.
+
 Per model and day you get billed, attributed, **unattributed** and a status
 (`matched` within 1%, `partially_unpriced` within 1% but with unpriced tokens, `under_attributed`,
 `over_attributed`, `no_telemetry`, `unpriced`, `not_billed`, `credit`). Telemetry on a `credit` row

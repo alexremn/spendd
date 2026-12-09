@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `docs/openrouter.md`: checking spendd against an OpenRouter bill, from Broadcast traces and
+  the activity API.
+
 ### Fixed
 
 - The Homebrew cask's quarantine step uses `postflight_steps` instead of the deprecated
