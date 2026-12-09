@@ -29,7 +29,7 @@ DOCKER := docker run --rm \
 	-e GOFLAGS=-buildvcs=false \
 	$(GO_IMAGE)
 
-.PHONY: build test cover fmt fmt-check vet lint lint-ci vuln check golden-update tidy demo fuzz dist image image-check clean
+.PHONY: build test cover fmt fmt-check vet lint lint-ci vuln prices-check check golden-update tidy demo fuzz dist image image-check clean
 
 build: ## cross-compile a static binary for this host into bin/spendd
 	$(DOCKER) env CGO_ENABLED=0 GOOS=$(HOST_OS) GOARCH=$(HOST_ARCH) \
@@ -55,6 +55,9 @@ lint:
 
 vuln: ## known vulnerabilities in the code paths we call (needs network)
 	$(DOCKER) go run $(GOVULNCHECK) ./...
+
+prices-check: ## compare the embedded price table with LiteLLM's price list (needs network)
+	$(DOCKER) go run ./tools/pricecheck
 
 check: fmt-check vet lint test lint-ci ## the gate: run before every commit
 

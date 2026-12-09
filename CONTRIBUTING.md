@@ -28,6 +28,7 @@ make golden-update         # regenerate golden files after an intended output ch
 make fuzz                  # fuzz the OTLP decoders (FUZZTIME=30s per target)
 make demo                  # the 2-minute demo on fixture data
 make lab-test              # free: the validation lab's tests and config checks, no key
+make prices-check          # the price table against LiteLLM's price list (needs network)
 make build                 # ./bin/spendd for this machine
 make dist                  # release archives + checksums.txt in dist/
 ```
@@ -40,6 +41,10 @@ make dist                  # release archives + checksums.txt in dist/
   any other content from production telemetry: use synthetic values, and the canary string
   where a test checks that content is never read.
 - Review golden-file diffs as carefully as code: they are the output users see.
+- **Prices come from the provider's pricing page**, not from another tool's list. A weekly
+  workflow runs `make prices-check`, which compares the table with LiteLLM's list and fails on
+  any rate that disagrees; confirm the rate on the page in the entry's `source`, then change
+  `internal/pricing/prices.yaml` and its `version`.
 
 Design and the reasons behind it: [ARCHITECTURE.md](ARCHITECTURE.md); how the project got here:
 [docs/design/](docs/design/).

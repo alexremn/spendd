@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `docs/openrouter.md`: checking spendd against an OpenRouter bill, from Broadcast traces and
   the activity API.
+- `make prices-check`, run weekly in CI: every rate in the embedded price table compared with
+  LiteLLM's price list, failing on any that disagrees.
 
 ### Fixed
 
