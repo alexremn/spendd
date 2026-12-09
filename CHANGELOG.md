@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Claude Fable 5 and Claude Mythos 5 cache reads are priced at $1 per 1M tokens, as Anthropic
+  lists them, instead of $0.25 (the 5.1 rate). Price table version `2026-12-09`.
 - The Homebrew cask's quarantine step uses `postflight_steps` instead of the deprecated
   `postflight` (as cardinalityd does).
 

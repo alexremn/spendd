@@ -46,20 +46,22 @@ func TestEmbeddedTableIsValid(t *testing.T) {
 	}
 }
 
-// Spot checks of the rows verified on 2026-12-06; "-" is a rate the table leaves out.
+// Spot checks of the embedded rows; "-" is a rate the table leaves out.
 func TestEmbeddedTableRows(t *testing.T) {
 	tbl, err := Default()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tbl.Version != "2026-12-06" || tbl.VerifiedOn != "2026-12-06" {
-		t.Errorf("version %q verified on %q, want 2026-12-06", tbl.Version, tbl.VerifiedOn)
+	if tbl.Version != "2026-12-09" || tbl.VerifiedOn != "2026-12-06" {
+		t.Errorf("version %q verified on %q, want 2026-12-09 verified on 2026-12-06", tbl.Version, tbl.VerifiedOn)
 	}
 	for _, tt := range []struct {
 		provider, model                      string
 		input, output, cacheRead, cacheWrite string
 	}{
 		{"anthropic", "claude-fable-5-1", "10", "50", "0.25", "12.5"},
+		{"anthropic", "claude-fable-5", "10", "50", "1", "12.5"}, // cache hits are 0.1x here, 0.025x only from 5.1
+		{"anthropic", "claude-mythos-5", "10", "50", "1", "12.5"},
 		{"anthropic", "claude-mythos-5-2", "8", "40", "0.2", "10"},
 		{"anthropic", "claude-opus-5", "5", "25", "0.5", "6.25"},
 		{"anthropic", "claude-opus-4", "15", "75", "1.5", "18.75"},

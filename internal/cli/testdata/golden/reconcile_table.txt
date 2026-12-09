@@ -8,7 +8,7 @@ Unattributed: $0.3535 of $0.7730 billed token spend (45.7%) is not explained by 
 Billing:      anthropic-cost-report · anthropic · 2026-11-10 .. 2026-11-11 (2 days)
 Not token-attributable: $0.0300
   2026-11-10  anthropic  web_search  $0.0300
-Prices:       table 2026-12-06, USD list prices
+Prices:       table 2026-12-09, USD list prices
 
 Warnings:
   ! $0.294 of priced telemetry cost is for providers or days the billing export does not cover; it was not reconciled

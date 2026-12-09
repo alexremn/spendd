@@ -17,7 +17,7 @@
 #     is not tracked. Add dated entries when a price changes.
 #
 # A model that is not listed is reported as "unpriced", never as zero.
-version: "2026-12-06"
+version: "2026-12-09"
 verified_on: "2026-12-06"
 currency: USD
 unit: per_1m_tokens
@@ -25,10 +25,10 @@ models:
   # Anthropic — https://platform.claude.com/docs/en/about-claude/pricing
   - {provider: anthropic, model: claude-fable-5-2, input: 8, output: 40, cache_read: 0.20, cache_write: 10, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
   - {provider: anthropic, model: claude-fable-5-1, input: 10, output: 50, cache_read: 0.25, cache_write: 12.50, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
-  - {provider: anthropic, model: claude-fable-5, input: 10, output: 50, cache_read: 0.25, cache_write: 12.50, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
+  - {provider: anthropic, model: claude-fable-5, input: 10, output: 50, cache_read: 1, cache_write: 12.50, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
   - {provider: anthropic, model: claude-mythos-5-2, input: 8, output: 40, cache_read: 0.20, cache_write: 10, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
   - {provider: anthropic, model: claude-mythos-5-1, input: 10, output: 50, cache_read: 0.25, cache_write: 12.50, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
-  - {provider: anthropic, model: claude-mythos-5, input: 10, output: 50, cache_read: 0.25, cache_write: 12.50, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
+  - {provider: anthropic, model: claude-mythos-5, input: 10, output: 50, cache_read: 1, cache_write: 12.50, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
   - {provider: anthropic, model: claude-opus-5-5, input: 4, output: 20, cache_read: 0.20, cache_write: 5, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
   - {provider: anthropic, model: claude-opus-5, input: 5, output: 25, cache_read: 0.50, cache_write: 6.25, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
   - {provider: anthropic, model: claude-sonnet-5-5, input: 2, output: 10, cache_read: 0.10, cache_write: 2.50, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
