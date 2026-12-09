@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The Homebrew cask's quarantine step uses `postflight_steps` instead of the deprecated
+  `postflight` (as cardinalityd does).
+
 ## [0.1.1] - 2026-12-09
 
 ### Added
