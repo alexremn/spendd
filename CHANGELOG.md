@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-16
+
+### Security
+
+- Built with Go 1.27.5, which fixes denial-of-service advisories in `net/http` and
+  `encoding/json` (GO-2026-7038, GO-2026-7049, GO-2026-7051, GO-2026-7052).
+
+### Changed
+
+- `go.opentelemetry.io/collector/pdata` 1.72.0 → 1.73.0.
+
 ## [0.1.2] - 2026-12-09
 
 ### Added
