@@ -110,7 +110,8 @@ func TestJSONFieldSetAndOrder(t *testing.T) {
 		raw  []byte
 		want []string
 	}{
-		{"top level", out, []string{"schema_version", "kind", "semconv", "pricing", "window", "totals", "counting", "rows", "warnings"}},
+		{"top level", out, []string{"schema_version", "kind", "semconv", "pricing", "window", "totals", "counting", "cost_check", "rows", "warnings"}},
+		{"cost check", doc["cost_check"], []string{"calls", "differing_calls", "unpriced_calls", "reported_cost_usd", "priced_cost_usd"}},
 		{"semconv", doc["semconv"], []string{"repository", "ref", "schema_url", "stability", "deprecated_names_accepted"}},
 		{"pricing", doc["pricing"], []string{"table_version", "currency", "unit"}},
 		{"window", doc["window"], []string{"start", "end"}},

@@ -130,7 +130,7 @@ func TestTableSummaryLines(t *testing.T) {
 			name:    "empty result",
 			r:       &analyze.Result{PriceTableVersion: "v1"},
 			want:    []string{"Counted:    no token usage found\n", "Semconv:    https://", "Prices:     table v1, USD list prices\n"},
-			notWant: []string{"Window:", "Unpriced:", "Unassigned:", "Warnings:"},
+			notWant: []string{"Window:", "Unpriced:", "Unassigned:", "Cost check:", "Warnings:"},
 		},
 		{
 			name: "window, unpriced, counting and warnings",
@@ -149,6 +149,24 @@ func TestTableSummaryLines(t *testing.T) {
 			r:       unassigned,
 			want:    []string{"Unassigned: $0.5000 (100.0%) matched no team\n"},
 			notWant: []string{"Window:", "Unpriced:", "Warnings:"},
+		},
+		{
+			name: "cost check that matches",
+			r:    &analyze.Result{CostCheck: analyze.CostCheck{Calls: 2, Reported: big.NewRat(1, 2), Priced: big.NewRat(1, 2)}},
+			want: []string{"Cost check: 2 calls match the cost their spans reported ($0.5000)\n"},
+		},
+		{
+			name: "cost check that differs",
+			r: &analyze.Result{CostCheck: analyze.CostCheck{
+				Calls: 4, Differ: 1, Unpriced: 1, Reported: big.NewRat(8401, 1000), Priced: big.NewRat(37, 5),
+			}},
+			want: []string{"Cost check: 1 of 4 calls differ from the cost their spans reported (reported $8.4010, priced $7.4000) · 1 calls not priced in full\n"},
+		},
+		{
+			name:    "cost check with nothing priced",
+			r:       &analyze.Result{CostCheck: analyze.CostCheck{Unpriced: 3, Reported: new(big.Rat), Priced: new(big.Rat)}},
+			want:    []string{"Cost check: 3 calls reported a cost, none could be priced in full\n"},
+			notWant: []string{"match"},
 		},
 	}
 	for _, tt := range tests {

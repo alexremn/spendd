@@ -304,6 +304,34 @@ func TestExtractOpenRouterCacheNames(t *testing.T) {
 	}
 }
 
+// gen_ai.usage.total_cost is the charge OpenRouter Broadcast reports for a call. An unusable
+// value leaves the call out of the cost check but keeps its tokens.
+func TestExtractReportedCost(t *testing.T) {
+	tests := []struct {
+		name  string
+		attrs []string
+		want  string
+	}{
+		{"double", []string{kv("gen_ai.usage.total_cost", `{"doubleValue":0.000817275}`)}, "0.000817275"},
+		{"double in exponent form", []string{kv("gen_ai.usage.total_cost", `{"doubleValue":1E-7}`)}, "1e-07"},
+		{"int", []string{kv("gen_ai.usage.total_cost", iv(0))}, "0"},
+		{"absent", nil, ""},
+		{"negative", []string{kv("gen_ai.usage.total_cost", `{"doubleValue":-0.5}`)}, ""},
+		{"NaN", []string{kv("gen_ai.usage.total_cost", `{"doubleValue":"NaN"}`)}, ""},
+		{"infinity", []string{kv("gen_ai.usage.total_cost", `{"doubleValue":"Infinity"}`)}, ""},
+		{"implausibly large", []string{kv("gen_ai.usage.total_cost", `{"doubleValue":1e12}`)}, ""},
+		{"string", []string{kv("gen_ai.usage.total_cost", sv("0.5"))}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := usageSpan(t, append([]string{oneUsage}, tt.attrs...)...)
+			if got.ReportedCost != tt.want || got.Tokens.Input != 1 {
+				t.Errorf("got cost %q, input %d; want %q, 1", got.ReportedCost, got.Tokens.Input, tt.want)
+			}
+		})
+	}
+}
+
 func TestExtractLegacyProviders(t *testing.T) {
 	tests := []struct{ system, want string }{
 		{"vertex_ai", "gcp.vertex_ai"},

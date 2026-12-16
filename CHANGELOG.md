@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-16
+
+### Added
+
+- A cost check: spendd prices each call that reports its own cost (`gen_ai.usage.total_cost`, sent
+  by OpenRouter Broadcast) and compares the two. The table shows a `Cost check:` line, the JSON a
+  `cost_check` object, and calls more than 0.1% off are warned about per provider and model.
+
 ## [0.1.4] - 2026-12-16
 
 ### Fixed

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"time"
 
 	"github.com/alexremn/spendd/internal/analyze"
@@ -20,15 +21,16 @@ const semconvStability = "development"
 
 // The structs fix the field order of the output; maps would be sorted alphabetically.
 type analysisJSON struct {
-	SchemaVersion string       `json:"schema_version"`
-	Kind          string       `json:"kind"`
-	Semconv       semconvJSON  `json:"semconv"`
-	Pricing       pricingJSON  `json:"pricing"`
-	Window        windowJSON   `json:"window"`
-	Totals        totalsJSON   `json:"totals"`
-	Counting      countingJSON `json:"counting"`
-	Rows          []rowJSON    `json:"rows"`
-	Warnings      []string     `json:"warnings"`
+	SchemaVersion string        `json:"schema_version"`
+	Kind          string        `json:"kind"`
+	Semconv       semconvJSON   `json:"semconv"`
+	Pricing       pricingJSON   `json:"pricing"`
+	Window        windowJSON    `json:"window"`
+	Totals        totalsJSON    `json:"totals"`
+	Counting      countingJSON  `json:"counting"`
+	CostCheck     costCheckJSON `json:"cost_check"`
+	Rows          []rowJSON     `json:"rows"`
+	Warnings      []string      `json:"warnings"`
 }
 
 type semconvJSON struct {
@@ -88,6 +90,15 @@ type countingJSON struct {
 	EmptyFiles        int `json:"empty_files"`
 }
 
+// costCheckJSON compares spendd's price of each call with the cost its span reported.
+type costCheckJSON struct {
+	Calls           int    `json:"calls"`
+	DifferingCalls  int    `json:"differing_calls"`
+	UnpricedCalls   int    `json:"unpriced_calls"`
+	ReportedCostUSD string `json:"reported_cost_usd"`
+	PricedCostUSD   string `json:"priced_cost_usd"`
+}
+
 // rowJSON is one cost bucket. CostUSD and PriceRef are null when the row is unpriced:
 // an unknown price must never read as zero.
 type rowJSON struct {
@@ -132,6 +143,10 @@ func JSON(w io.Writer, r *analyze.Result) error {
 			UnassignedCostUSD: pricing.Decimal(t.UnassignedCost),
 		},
 		Counting: countingJSON(r.Counting),
+		CostCheck: costCheckJSON{
+			Calls: r.CostCheck.Calls, DifferingCalls: r.CostCheck.Differ, UnpricedCalls: r.CostCheck.Unpriced,
+			ReportedCostUSD: decimalOrZero(r.CostCheck.Reported), PricedCostUSD: decimalOrZero(r.CostCheck.Priced),
+		},
 		Rows:     make([]rowJSON, 0, len(r.Rows)),
 		Warnings: append([]string{}, r.Warnings...),
 	}
@@ -161,6 +176,14 @@ func newRowJSON(row analyze.Row) rowJSON {
 		out.CostUSD, out.PriceRef = &cost, &ref
 	}
 	return out
+}
+
+// decimalOrZero renders r exactly; "0" for nil, as in a Result built without Run.
+func decimalOrZero(r *big.Rat) string {
+	if r == nil {
+		return "0"
+	}
+	return pricing.Decimal(r)
 }
 
 // timestamp renders t as RFC 3339 in UTC, keeping sub-second precision; nil for the zero time.

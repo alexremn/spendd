@@ -97,6 +97,7 @@ type Result struct {
 	Warnings          []string
 	Start, End        time.Time // span of counted usage, zero when nothing was counted
 	PriceTableVersion string
+	CostCheck         CostCheck
 }
 
 // record is reported token totals from one emitter for one bucket, before they are split
@@ -110,6 +111,7 @@ type record struct {
 	model    string
 	day      string
 	tokens   source.Tokens
+	cost     string // cost the span reported for the call, "" when none
 }
 
 type bucket struct {
@@ -171,6 +173,7 @@ func Run(b *source.Batch, opts Options) (*Result, error) {
 	if err := add(agg, fromMetrics, SignalMetrics, found, c, exclusive); err != nil {
 		return nil, err
 	}
+	res.CostCheck = checkCosts(fromSpans, found, opts.Prices, warn)
 	if len(exclusive) > 0 {
 		warn.add(fmt.Sprintf("totals that exclude cached or reasoning tokens were reported by %s; they were used as reported instead of being reduced by those tokens",
 			list(slices.Sorted(maps.Keys(exclusive)))))
@@ -245,6 +248,7 @@ func spanRecords(calls []call, c *Counting, res *Result) []record {
 		recs = append(recs, record{
 			res: k.res, origin: s.Resource.ServiceName, emitter: s.Emitter, provider: s.Provider,
 			model: model(s.ResponseModel, s.RequestModel), day: usageDay(s.End), tokens: s.Tokens,
+			cost: s.ReportedCost,
 		})
 	}
 	return recs
@@ -381,22 +385,11 @@ func conventions(recs []record) map[conventionKey]convention {
 func add(agg map[bucket]int64, recs []record, signal string, found map[conventionKey]convention, c *Counting, exclusive map[string]bool) error {
 	for _, r := range recs {
 		t, cv := r.tokens, found[conventionKey{r.emitter, r.provider}]
-		input, output := t.Input, t.Output
-		// None of these goes below zero: found was inferred from a superset of recs.
-		if !cv.read {
-			input -= t.CacheRead
-		}
-		if !cv.write {
-			input -= t.CacheWrite
-		}
-		if !cv.reasoning {
-			output -= t.Reasoning
-		}
 		if (cv.read && t.CacheRead > 0) || (cv.write && t.CacheWrite > 0) || (cv.reasoning && t.Reasoning > 0) {
 			c.ExclusiveTotals++
 			exclusive[orUnknown(r.origin)] = true
 		}
-		for i, n := range [...]int64{input, t.CacheRead, t.CacheWrite, output, t.Reasoning} {
+		for i, n := range billable(t, cv) {
 			if n == 0 {
 				continue
 			}
@@ -409,6 +402,22 @@ func add(agg map[bucket]int64, recs []record, signal string, found map[conventio
 		}
 	}
 	return nil
+}
+
+// billable splits reported totals into billable token counts, in pricing.TokenTypes order.
+// None goes below zero when cv was inferred from a superset of the records split.
+func billable(t source.Tokens, cv convention) [5]int64 {
+	input, output := t.Input, t.Output
+	if !cv.read {
+		input -= t.CacheRead
+	}
+	if !cv.write {
+		input -= t.CacheWrite
+	}
+	if !cv.reasoning {
+		output -= t.Reasoning
+	}
+	return [...]int64{input, t.CacheRead, t.CacheWrite, output, t.Reasoning}
 }
 
 // list renders up to five names.

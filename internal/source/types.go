@@ -63,7 +63,8 @@ type Span struct {
 	Start         time.Time // zero when the span has no start time
 	End           time.Time
 	Tokens        Tokens
-	Deprecated    bool // at least one deprecated attribute name was used
+	Deprecated    bool   // at least one deprecated attribute name was used
+	ReportedCost  string // USD the span says the call cost, as a decimal; "" when absent or unusable
 }
 
 // Family is the generation of token metric a point belongs to.

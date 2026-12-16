@@ -2,6 +2,7 @@ package source
 
 import (
 	"math"
+	"strconv"
 	"time"
 	"unicode/utf8"
 
@@ -71,6 +72,7 @@ func (b *Batch) addSpan(res Resource, emitter [16]byte, sp ptrace.Span) {
 		RequestModel:  str(attrs, keyRequestModel),
 		ResponseModel: str(attrs, keyResponseModel),
 		ResponseID:    str(attrs, keyResponseID),
+		ReportedCost:  reportedCost(attrs),
 		Start:         start,
 		End:           end.AsTime().UTC(),
 		Tokens:        tokens,
@@ -133,6 +135,29 @@ func tokensOf(attrs pcommon.Map) (t Tokens, deprecated, ok bool) {
 	return t, deprecated, ok
 }
 
+// reportedCost reads the cost a span reports for its call, as the shortest decimal that
+// reads back as the same number. An unusable value only leaves the call out of the cost
+// check, so it is dropped rather than making the span invalid.
+func reportedCost(attrs pcommon.Map) string {
+	v, found := attrs.Get(keyReportedCost)
+	if !found {
+		return ""
+	}
+	var f float64
+	switch v.Type() {
+	case pcommon.ValueTypeDouble:
+		f = v.Double()
+	case pcommon.ValueTypeInt:
+		f = float64(v.Int())
+	default:
+		return ""
+	}
+	if math.IsNaN(f) || f < 0 || f > maxReportedCost {
+		return ""
+	}
+	return strconv.FormatFloat(f, 'g', -1, 64)
+}
+
 // Bounds on what one record may claim. Telemetry is untrusted: a single absurd value must
 // not be able to dominate, overflow or bloat a result.
 const (
@@ -141,6 +166,8 @@ const (
 	MaxSpanTokens = 1_000_000_000_000
 	// maxValueBytes caps every string kept from telemetry (names, models, IDs).
 	maxValueBytes = 256
+	// maxReportedCost is the largest cost in USD accepted for one call; larger values are corrupt.
+	maxReportedCost = 1_000_000
 )
 
 // count reads a token count attribute. valid is false for negative, fractional,

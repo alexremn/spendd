@@ -1539,3 +1539,58 @@ func TestRejectedRequestsWarningSaysUsageMayBeMissing(t *testing.T) {
 		t.Errorf("warnings = %q, want %q", res.Warnings, want)
 	}
 }
+
+// The cost check prices each counted call on its own, as the totals price it, and compares
+// that with the cost the call's span reported.
+func TestCostCheck(t *testing.T) {
+	withCost := func(s source.Span, cost string) source.Span { s.ReportedCost = cost; return s }
+	cached := span(5, 0, "chat", 1_000_000, 0)
+	cached.Tokens.CacheRead = 400_000
+	unknown := span(4, 0, "chat", 1_000_000, 0)
+	unknown.ResponseModel = "not-in-table"
+	res := run(t, batch(
+		withCost(span(1, 0, "chat", 1_000_000, 0), "2"),     // priced 2: matches
+		withCost(span(2, 0, "chat", 1_000_000, 0), "3"),     // priced 2: differs
+		withCost(span(3, 0, "chat", 1_000_000, 0), "2.001"), // within 0.1%: matches
+		withCost(unknown, "1"),                              // no price entry
+		withCost(cached, "1.4"),                             // 600k input at 2 and 400k cached at 0.5
+		span(6, 0, "chat", 1_000_000, 0),                    // reports no cost: not checked
+	), Options{})
+
+	cc := res.CostCheck
+	if cc.Calls != 4 || cc.Differ != 1 || cc.Unpriced != 1 ||
+		pricing.Decimal(cc.Reported) != "8.401" || pricing.Decimal(cc.Priced) != "7.4" {
+		t.Errorf("cost check = %d calls, %d differ, %d unpriced, reported %s, priced %s; want 4, 1, 1, 8.401, 7.4",
+			cc.Calls, cc.Differ, cc.Unpriced, pricing.Decimal(cc.Reported), pricing.Decimal(cc.Priced))
+	}
+	w := warningWith(t, res.Warnings, "COST CHECK")
+	if !strings.Contains(w, "openai/gpt-test") || !strings.Contains(w, "1 of 4 calls") {
+		t.Errorf("warning %q should name openai/gpt-test and 1 of 4 calls", w)
+	}
+
+	none := run(t, batch(span(1, 0, "chat", 1_000_000, 0)), Options{})
+	if none.CostCheck.Calls != 0 || none.CostCheck.Unpriced != 0 {
+		t.Errorf("cost check without reported costs = %+v, want empty", none.CostCheck)
+	}
+	noWarningWith(t, none.Warnings, "COST CHECK")
+}
+
+// A call reported as free (a free model, or BYOK billed elsewhere) matches only a zero price.
+func TestCostCheckReportedZero(t *testing.T) {
+	p, err := pricing.Parse([]byte(testPrices + "  - {provider: openai, model: free-test, input: 0, output: 0}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	free := span(2, 0, "chat", 1_000_000, 0)
+	free.ResponseModel, free.ReportedCost = "free-test", "0"
+	paid := span(1, 0, "chat", 1_000_000, 0)
+	paid.ReportedCost = "0"
+
+	res := run(t, batch(paid, free), Options{Prices: p})
+
+	if cc := res.CostCheck; cc.Calls != 2 || cc.Differ != 1 {
+		t.Errorf("cost check = %d calls, %d differ; want 2, 1", cc.Calls, cc.Differ)
+	}
+	warningWith(t, res.Warnings, "COST CHECK openai/gpt-test")
+	noWarningWith(t, res.Warnings, "COST CHECK openai/free-test")
+}

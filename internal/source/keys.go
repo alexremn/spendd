@@ -30,6 +30,8 @@ const (
 	// OpenRouter Broadcast's names for the cache counts, read when the names above are absent.
 	keyCacheReadTokensOpenRouter  = "gen_ai.usage.input_tokens.cached"
 	keyCacheWriteTokensOpenRouter = "gen_ai.usage.input_tokens.cache_write"
+	// OpenRouter Broadcast's charge for the call, in USD; only used to check spendd's price.
+	keyReportedCost = "gen_ai.usage.total_cost"
 
 	// Deprecated names, still emitted by older instrumentation.
 	keyProviderLegacy         = "gen_ai.system"

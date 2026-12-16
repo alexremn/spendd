@@ -114,6 +114,11 @@ reconcile. The spans carry no cache rates: for a model that caches, add `cache_r
 `cache_write` from its page on OpenRouter. A rate left out is reported as unpriced, not as zero. Run `analyze` again with
 `--prices openrouter-prices.yaml` until nothing is unpriced.
 
+Then read the `Cost check:` line. spendd prices every call on its own and compares it with what
+OpenRouter charged for it (`gen_ai.usage.total_cost`, sent with cost data on). A `COST CHECK`
+warning names each provider and model whose calls are more than 0.1% off: its price entry is
+wrong, or spendd counts its tokens differently from OpenRouter.
+
 Team breakdowns do not mean much here: every span carries `service.name` `openrouter`, not the
 service that made the call, so `teams.yaml` rules on `service.name` do not match.
 Per-team cost needs your own applications instrumented, with their own `service.name`.
@@ -173,7 +178,7 @@ Please report what you see, with the warnings spendd printed.
 - **Reasoning tokens** are part of `gen_ai.usage.output_tokens` and priced as output, as
   OpenRouter charges them.
 - **OpenRouter's own cost.** Spans carry `gen_ai.usage.total_cost`, OpenRouter's charge for the
-  call. On the checked requests, with and without cache hits, spendd's total matched its sum
-exactly; spendd does not read it yet.
+  call, and spendd checks its own price of each call against it. On the checked requests, with
+  and without cache hits, every call matched exactly.
 
 When you are done: `docker rm -f spendd-otelcol`, and remove the destination in OpenRouter.

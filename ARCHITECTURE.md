@@ -252,6 +252,10 @@ YAML aliases and a second YAML document are refused.
 - A token type without a rate is **unpriced**, except `reasoning`, which falls back to `output`
   (providers bill reasoning as output).
 - Unknown model or missing rate → loud warning, row has `cost_usd: null` and `unpriced: true`. Never zero.
+- Cost check: a counted span that reports its own cost (`gen_ai.usage.total_cost`, which OpenRouter
+  Broadcast sends) is priced on its own, with the same token split and entry as the totals, and
+  compared with that cost. More than 0.1% off is a difference, warned per provider and model. The
+  check tests the price table; it never changes the totals.
 - Money is `math/big.Rat`: `tokens × USD-per-1M ÷ 1e6`, exact, order-independent, rendered as an
   exact decimal string at whatever precision it needs; a fraction that does not terminate (a
   unit price, a ratio) is rounded to 18 places.

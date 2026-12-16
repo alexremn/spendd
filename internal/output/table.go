@@ -175,6 +175,8 @@ func writeSummary(b *strings.Builder, r *analyze.Result, t analyze.Totals) {
 		fmt.Fprintf(b, "Unassigned: $%s (%s) matched no team\n", money(t.UnassignedCost), percent(t.UnassignedCost, t.Cost))
 	}
 
+	writeCostCheck(b, r.CostCheck)
+
 	c := r.Counting
 	var parts []string
 	note := func(n int, what string) {
@@ -205,6 +207,26 @@ func writeSummary(b *strings.Builder, r *analyze.Result, t analyze.Totals) {
 			fmt.Fprintf(b, "  ! %s\n", Clean(w))
 		}
 	}
+}
+
+// writeCostCheck writes how spendd's price compares with the cost calls reported, if any did.
+func writeCostCheck(b *strings.Builder, cc analyze.CostCheck) {
+	if cc.Calls+cc.Unpriced == 0 {
+		return
+	}
+	if cc.Calls == 0 {
+		fmt.Fprintf(b, "Cost check: %s calls reported a cost, none could be priced in full\n", integer(int64(cc.Unpriced)))
+		return
+	}
+	line := fmt.Sprintf("%s calls match the cost their spans reported ($%s)", integer(int64(cc.Calls)), money(cc.Reported))
+	if cc.Differ > 0 {
+		line = fmt.Sprintf("%s of %s calls differ from the cost their spans reported (reported $%s, priced $%s)",
+			integer(int64(cc.Differ)), integer(int64(cc.Calls)), money(cc.Reported), money(cc.Priced))
+	}
+	if cc.Unpriced > 0 {
+		line += fmt.Sprintf(" · %s calls not priced in full", integer(int64(cc.Unpriced)))
+	}
+	fmt.Fprintf(b, "Cost check: %s\n", line)
 }
 
 // writeGrid writes rows as aligned columns; columns from firstNumeric on are right-aligned.
