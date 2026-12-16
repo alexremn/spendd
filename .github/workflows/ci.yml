@@ -1,8 +1,8 @@
 name: ci
+# Pull requests only: main is not re-tested after a merge, and release.yml verifies every tag.
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
