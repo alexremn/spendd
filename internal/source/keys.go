@@ -27,6 +27,10 @@ const (
 	keyCacheWriteTokens = "gen_ai.usage.cache_write.input_tokens"
 	keyReasoningTokens  = "gen_ai.usage.reasoning.output_tokens"
 
+	// OpenRouter Broadcast's names for the cache counts, read when the names above are absent.
+	keyCacheReadTokensOpenRouter  = "gen_ai.usage.input_tokens.cached"
+	keyCacheWriteTokensOpenRouter = "gen_ai.usage.input_tokens.cache_write"
+
 	// Deprecated names, still emitted by older instrumentation.
 	keyProviderLegacy         = "gen_ai.system"
 	keyInputTokensLegacy      = "gen_ai.usage.prompt_tokens"

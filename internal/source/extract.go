@@ -120,8 +120,15 @@ func tokensOf(attrs pcommon.Map) (t Tokens, deprecated, ok bool) {
 	}
 	t.Input = read(keyInputTokens, keyInputTokensLegacy)
 	t.Output = read(keyOutputTokens, keyOutputTokensLegacy)
-	t.CacheRead = read(keyCacheReadTokens, "")
-	t.CacheWrite = read(keyCacheWriteTokens, keyCacheWriteTokensLegacy)
+	// orOpenRouter picks OpenRouter's name when the current one is absent; it is not deprecated.
+	orOpenRouter := func(current, openRouter string) string {
+		if _, found := attrs.Get(current); found {
+			return current
+		}
+		return openRouter
+	}
+	t.CacheRead = read(orOpenRouter(keyCacheReadTokens, keyCacheReadTokensOpenRouter), "")
+	t.CacheWrite = read(orOpenRouter(keyCacheWriteTokens, keyCacheWriteTokensOpenRouter), keyCacheWriteTokensLegacy)
 	t.Reasoning = read(keyReasoningTokens, "")
 	return t, deprecated, ok
 }

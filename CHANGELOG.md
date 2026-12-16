@@ -7,11 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-16
+
+### Fixed
+
+- Cached input tokens sent through OpenRouter Broadcast (`gen_ai.usage.input_tokens.cached`,
+  `gen_ai.usage.input_tokens.cache_write`) are priced as cache reads and writes, not as plain
+  input. On a real capture this overstated cached Claude calls by 48%.
+
 ### Changed
 
 - `docs/openrouter.md` follows a first real capture: rows are named by the provider OpenRouter
-  routed to, price entries come from the spans' own rates, and spendd does not yet read
-  OpenRouter's cached-token attribute.
+  routed to, and price entries come from the spans' own rates.
 
 ## [0.1.3] - 2026-12-16
 

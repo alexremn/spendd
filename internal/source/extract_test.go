@@ -253,6 +253,57 @@ func TestExtractDeprecatedNames(t *testing.T) {
 	}
 }
 
+// OpenRouter's Broadcast names its cache counts after the input they are part of
+// (gen_ai.usage.input_tokens.cached, .cache_write), as seen in a capture on 2026-12-16.
+func TestExtractOpenRouterCacheNames(t *testing.T) {
+	tests := []struct {
+		name  string
+		attrs []string
+		want  Tokens
+	}{
+		{
+			name:  "cache read",
+			attrs: []string{kv("gen_ai.usage.input_tokens", iv(6525)), kv("gen_ai.usage.input_tokens.cached", iv(6511)), kv("gen_ai.usage.input_tokens.cache_write", iv(0))},
+			want:  Tokens{Input: 6525, CacheRead: 6511},
+		},
+		{
+			name:  "cache write",
+			attrs: []string{kv("gen_ai.usage.input_tokens", iv(6525)), kv("gen_ai.usage.input_tokens.cached", iv(0)), kv("gen_ai.usage.input_tokens.cache_write", iv(6511))},
+			want:  Tokens{Input: 6525, CacheWrite: 6511},
+		},
+		{
+			name: "semantic-convention names win",
+			attrs: []string{
+				oneUsage,
+				kv("gen_ai.usage.cache_read.input_tokens", iv(3)), kv("gen_ai.usage.input_tokens.cached", iv(999)),
+				kv("gen_ai.usage.cache_write.input_tokens", iv(4)), kv("gen_ai.usage.input_tokens.cache_write", iv(999)),
+			},
+			want: Tokens{Input: 1, CacheRead: 3, CacheWrite: 4},
+		},
+		{
+			name:  "OpenRouter's name wins over the deprecated one",
+			attrs: []string{oneUsage, kv("gen_ai.usage.input_tokens.cache_write", iv(4)), kv("gen_ai.usage.cache_creation.input_tokens", iv(999))},
+			want:  Tokens{Input: 1, CacheWrite: 4},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := usageSpan(t, tt.attrs...)
+			if got.Tokens != tt.want || got.Deprecated {
+				t.Errorf("got tokens %+v, deprecated %v; want %+v, not deprecated", got.Tokens, got.Deprecated, tt.want)
+			}
+		})
+	}
+	for _, key := range []string{"gen_ai.usage.input_tokens.cached", "gen_ai.usage.input_tokens.cache_write"} {
+		t.Run("invalid "+key, func(t *testing.T) {
+			b := extract(t, tracesRequest(nil, spanJSON(usageFields, oneUsage, kv(key, iv(-1)))))
+			if len(b.Spans) != 0 || b.Stats.InvalidSpans != 1 {
+				t.Errorf("got %d spans, %d invalid, want 0 spans, 1 invalid", len(b.Spans), b.Stats.InvalidSpans)
+			}
+		})
+	}
+}
+
 func TestExtractLegacyProviders(t *testing.T) {
 	tests := []struct{ system, want string }{
 		{"vertex_ai", "gcp.vertex_ai"},

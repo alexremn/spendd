@@ -77,8 +77,9 @@ spendd analyze --group-by provider,model capture/genai.jsonl
 
 Each request arrives as three spans, and spendd counts the one that carries token usage. Expect
 the cost to be **unpriced** at first. A row is named by the provider OpenRouter routed the request
-to, as its slug (`gen_ai.provider.name`, such as `doubleword`), and by the model slug you requested
-(such as `moonshotai/kimi-k3.1-pro`); the embedded price table has neither.
+to, as OpenRouter names it in `gen_ai.provider.name` (such as `aws.bedrock`, `azure` or
+`claude-on-aws`), and by the model slug you requested (such as `anthropic/claude-haiku-5.5`); the
+embedded price table has neither.
 
 OpenRouter's price for a model depends on the provider that served it, and each span carries the
 rates it was charged at, in USD per token. This prints a price entry for every provider and model
@@ -105,12 +106,12 @@ version: "openrouter-2026-12"
 currency: USD
 unit: per_1m_tokens
 models:
-  - {provider: doubleword, model: moonshotai/kimi-k3.1-pro, input: 1.45, output: 7.25}
+  - {provider: aws.bedrock, model: anthropic/claude-haiku-5.5, input: 0.1, output: 0.5, cache_read: 0.01, cache_write: 0.125}
 ```
 
 A model printed twice was charged at two rates during the capture: keep the one for the window you
-reconcile. For a model that caches, add `cache_read` and `cache_write` from its page on
-OpenRouter. A rate left out is reported as unpriced, not as zero. Run `analyze` again with
+reconcile. The spans carry no cache rates: for a model that caches, add `cache_read` and
+`cache_write` from its page on OpenRouter. A rate left out is reported as unpriced, not as zero. Run `analyze` again with
 `--prices openrouter-prices.yaml` until nothing is unpriced.
 
 Team breakdowns do not mean much here: every span carries `service.name` `openrouter`, not the
@@ -155,19 +156,24 @@ is not part of the comparison.
 
 Please report what you see, with the warnings spendd printed.
 
-- **Provider.** `gen_ai.provider.name` is the provider that served the call, as a slug;
-  `gen_ai.system` is the model's maker (`moonshotai`). spendd uses the former. Open: whether the
-  bill's `provider_name`, lowercased, equals that slug. A name of more than one word probably does
-  not; edit the CSV.
+- **Provider.** `gen_ai.provider.name` is the provider that served the call, in OpenRouter's
+  own naming (`aws.bedrock`); `gen_ai.system` is the model's maker (`anthropic`). spendd uses the
+  former. The display name, such as `Amazon Bedrock`, is in
+  `trace.metadata.openrouter.provider_name`. Open: which of them the bill's `provider_name` is. If
+  it is the display name, lowercasing it matches only one-word providers (`azure`); edit the CSV
+  for the rest.
 - **Model.** `gen_ai.response.model` is the slug you requested. The spans also carry a dated one
   (`span.metadata.openrouter_generation.model`, such as `moonshotai/kimi-k3.1-pro-20261023`).
   Open: which of the two the bill's `model` is.
-- **Cached tokens: spendd misses them.** OpenRouter sends `gen_ai.usage.input_tokens.cached`;
-  spendd reads only the semantic-convention name, `gen_ai.usage.cache_read.input_tokens`, so
-  cached tokens are priced at the plain input rate. A fix is pending a capture with cache hits.
+- **Cached tokens.** OpenRouter sends `gen_ai.usage.input_tokens.cached` and
+  `gen_ai.usage.input_tokens.cache_write`, both included in `gen_ai.usage.input_tokens`. spendd
+  reads them since 0.1.4; earlier versions price them at the plain input rate.
+  Writes to Anthropic's 1-hour cache (`gen_ai.usage.input_tokens.cache_write_1h`) cost more than
+  5-minute ones, and spendd prices both at `cache_write`.
 - **Reasoning tokens** are part of `gen_ai.usage.output_tokens` and priced as output, as
   OpenRouter charges them.
 - **OpenRouter's own cost.** Spans carry `gen_ai.usage.total_cost`, OpenRouter's charge for the
-  call. On the checked requests spendd's total matched its sum; spendd does not read it yet.
+  call. On the checked requests, with and without cache hits, spendd's total matched its sum
+exactly; spendd does not read it yet.
 
 When you are done: `docker rm -f spendd-otelcol`, and remove the destination in OpenRouter.
