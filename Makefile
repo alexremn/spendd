@@ -2,7 +2,7 @@
 # Pinned by digest; bump the tag and the digest together. The single source of the Go
 # toolchain: `make image` passes it to the Dockerfile, which has no copy. The digest is a
 # multi-arch index, so the image build can run on any builder platform.
-GO_IMAGE   ?= golang:1.27.4@sha256:5e8afd493a7124a8586e134d9b532731161d4b9becf9dee5a5956b107426f93d
+GO_IMAGE   ?= golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
 STATICCHECK ?= honnef.co/go/tools/cmd/staticcheck@v0.8.2
 GOVULNCHECK ?= golang.org/x/vuln/cmd/govulncheck@v1.9.0
 SHELLCHECK_IMAGE ?= koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
