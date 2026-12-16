@@ -1,9 +1,9 @@
 # Checking spendd against an OpenRouter bill
 
-spendd has not been run on OpenRouter data yet. This guide gets you to a first `reconcile`; where it
-goes wrong is worth a [Wrong total](https://github.com/alexremn/spendd/issues/new?template=wrong_total.md)
-issue. What OpenRouter sends and bills is taken from its documentation, linked in each step, and
-has not been checked against a real account.
+This guide gets you to a first `reconcile`; where it goes wrong is worth a
+[Wrong total](https://github.com/alexremn/spendd/issues/new?template=wrong_total.md) issue. What
+the traces carry was checked against a real account on 2026-12-16; what the bill carries is taken
+from OpenRouter's documentation, linked in step 3, and is not yet checked.
 
 You need an OpenRouter account with traffic, a **management key** (for the bill), Docker, `jq`,
 and a way for OpenRouter to reach a Collector over HTTPS: a host with TLS, or a tunnel such as
@@ -61,6 +61,8 @@ Broadcast and add an OpenTelemetry Collector destination:
 - **Headers:** `{"Authorization": "Bearer <OTLP_TOKEN>"}`
 - **Privacy Mode: on.** Without it the spans carry prompts and completions, and they end up in
   `capture/genai.jsonl`. spendd never reads them, but the file would hold them.
+- **Cost data: on.** The spans then carry the rate and the charge of each call; step 2 reads the
+  rates.
 - Leave the metrics endpoint empty: spans are enough, and a service is counted from spans or
   metrics, never both.
 
@@ -73,29 +75,46 @@ whole UTC day, since the bill is per UTC day.
 spendd analyze --group-by provider,model capture/genai.jsonl
 ```
 
-Expect the cost to be **unpriced** at first. OpenRouter names models by its own slugs (such as
-`anthropic/claude-sonnet-5.5`), and the embedded price table has only first-party names (such as
-`claude-sonnet-5-5`). The `UNPRICED` warnings name each provider and model exactly as they
-arrived, and the table lists them.
+Each request arrives as three spans, and spendd counts the one that carries token usage. Expect
+the cost to be **unpriced** at first. A row is named by the provider OpenRouter routed the request
+to, as its slug (`gen_ai.provider.name`, such as `doubleword`), and by the model slug you requested
+(such as `moonshotai/kimi-k3.1-pro`); the embedded price table has neither.
 
-OpenRouter [does not mark up](https://openrouter.ai/docs/faq) the providers' prices, so copy each
-model's list price from the provider into a price file, `openrouter-prices.yaml`, under the names
-from the warnings:
+OpenRouter's price for a model depends on the provider that served it, and each span carries the
+rates it was charged at, in USD per token. This prints a price entry for every provider and model
+in the capture, per 1M tokens:
+
+```sh
+jq -rs 'def per1m: if . == null then null else (. * 1e12 | round) / 1e6 end;
+  [.[] | .resourceSpans[]?.scopeSpans[]?.spans[]?
+   | reduce .attributes[]? as $a ({}; .[$a.key] = ($a.value | to_entries[0].value))
+   | select(.["gen_ai.usage.input_tokens"] != null)
+   | {provider: .["gen_ai.provider.name"],
+      model: (.["gen_ai.response.model"] // .["gen_ai.request.model"]),
+      input: (.["trace.metadata.openrouter.input_unit_price"] | per1m),
+      output: (.["trace.metadata.openrouter.output_unit_price"] | per1m)}]
+  | unique[]
+  | "  - {provider: \(.provider), model: \(.model), input: \(.input), output: \(.output)}"' \
+  capture/genai.jsonl
+```
+
+Put them in a price file, `openrouter-prices.yaml`:
 
 ```yaml
 version: "openrouter-2026-12"
 currency: USD
 unit: per_1m_tokens
 models:
-  # provider and model exactly as the UNPRICED warning names them; prices per 1M tokens
-  - {provider: anthropic, model: anthropic/claude-sonnet-5.5, input: 2, output: 10, cache_read: 0.10, cache_write: 2.50}
+  - {provider: doubleword, model: moonshotai/kimi-k3.1-pro, input: 1.45, output: 7.25}
 ```
 
-A rate left out is reported as unpriced, not as zero. Run `analyze` again with
+A model printed twice was charged at two rates during the capture: keep the one for the window you
+reconcile. For a model that caches, add `cache_read` and `cache_write` from its page on
+OpenRouter. A rate left out is reported as unpriced, not as zero. Run `analyze` again with
 `--prices openrouter-prices.yaml` until nothing is unpriced.
 
-Team breakdowns are unlikely to mean much here: the spans describe OpenRouter's side of each call,
-not the service that made it, so `teams.yaml` rules on `service.name` will probably not match.
+Team breakdowns do not mean much here: every span carries `service.name` `openrouter`, not the
+service that made the call, so `teams.yaml` rules on `service.name` do not match.
 Per-team cost needs your own applications instrumented, with their own `service.name`.
 
 ## 3. Get the bill
@@ -132,23 +151,23 @@ Days the CSV has no rows for are not reconciled, so pick a window both files cov
 OpenRouter's fee for buying credits is charged at top-up and is not in the activity rows, so it
 is not part of the comparison.
 
-## What is likely to need a fix
+## What the first capture showed, and what is open
 
-These are the open questions a first run answers. Please report what you see, with the warnings
-spendd printed:
+Please report what you see, with the warnings spendd printed.
 
-- **Provider name.** OpenRouter's documentation names the provider attribute
-  `gen_ai.provider.name` on one page and `gen_ai.system` on another, and gives no value for the
-  former. spendd reads both; the value decides which price entry and bill rows match.
-- **Model name.** spendd uses `gen_ai.response.model`, falling back to `gen_ai.request.model`.
-  The bill's `model` is the slug you requested; the response may carry a dated version.
-- **Cached and reasoning tokens.** OpenRouter documents cache-write attributes as
-  `gen_ai.usage.input_tokens.cache_write` and variants, and other per-type breakdowns without
-  naming them all. spendd reads the semantic-convention names
-  (`gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_write.input_tokens`), so cache
-  tokens under other names are priced at the plain input rate, or missed if OpenRouter leaves
-  them out of `gen_ai.usage.input_tokens`.
+- **Provider.** `gen_ai.provider.name` is the provider that served the call, as a slug;
+  `gen_ai.system` is the model's maker (`moonshotai`). spendd uses the former. Open: whether the
+  bill's `provider_name`, lowercased, equals that slug. A name of more than one word probably does
+  not; edit the CSV.
+- **Model.** `gen_ai.response.model` is the slug you requested. The spans also carry a dated one
+  (`span.metadata.openrouter_generation.model`, such as `moonshotai/kimi-k3.1-pro-20261023`).
+  Open: which of the two the bill's `model` is.
+- **Cached tokens: spendd misses them.** OpenRouter sends `gen_ai.usage.input_tokens.cached`;
+  spendd reads only the semantic-convention name, `gen_ai.usage.cache_read.input_tokens`, so
+  cached tokens are priced at the plain input rate. A fix is pending a capture with cache hits.
+- **Reasoning tokens** are part of `gen_ai.usage.output_tokens` and priced as output, as
+  OpenRouter charges them.
 - **OpenRouter's own cost.** Spans carry `gen_ai.usage.total_cost`, OpenRouter's charge for the
-  call. spendd does not read it yet; it would be a per-call check of spendd's own pricing.
+  call. On the checked requests spendd's total matched its sum; spendd does not read it yet.
 
 When you are done: `docker rm -f spendd-otelcol`, and remove the destination in OpenRouter.

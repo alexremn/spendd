@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `docs/openrouter.md` follows a first real capture: rows are named by the provider OpenRouter
+  routed to, price entries come from the spans' own rates, and spendd does not yet read
+  OpenRouter's cached-token attribute.
+
 ## [0.1.3] - 2026-12-16
 
 ### Security
