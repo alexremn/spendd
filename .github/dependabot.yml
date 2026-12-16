@@ -6,6 +6,10 @@ updates:
   - package-ecosystem: gomod
     directory: /
     groups:
+      security-minor-patch:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
       minor-patch:
         update-types: [minor, patch]
     schedule:
@@ -14,6 +18,10 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     groups:
+      security-minor-patch:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
       minor-patch:
         update-types: [minor, patch]
     schedule:
@@ -22,6 +30,9 @@ updates:
   # The root Dockerfile only: the distroless runtime base.
   - package-ecosystem: docker
     directory: /
+    groups:
+      minor-patch:
+        update-types: [minor, patch]
     schedule:
       interval: weekly
     assignees: [alexremn]
