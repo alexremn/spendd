@@ -35,6 +35,7 @@ type tableEntry struct {
 	Output        string `yaml:"output"`
 	CacheRead     string `yaml:"cache_read"`
 	CacheWrite    string `yaml:"cache_write"`
+	CacheWrite1h  string `yaml:"cache_write_1h"`
 }
 
 // feedEntry is one model in LiteLLM's list; its rates are USD per token.
@@ -44,6 +45,8 @@ type feedEntry struct {
 	Output     json.Number `json:"output_cost_per_token"`
 	CacheRead  json.Number `json:"cache_read_input_token_cost"`
 	CacheWrite json.Number `json:"cache_creation_input_token_cost"`
+	// CacheWrite1h is the rate for writes to Anthropic's 1-hour cache.
+	CacheWrite1h json.Number `json:"cache_creation_input_token_cost_above_1hr"`
 }
 
 type result struct {
@@ -90,6 +93,7 @@ func compare(table, feed []byte) (result, error) {
 			{"output", e.Output, f.Output},
 			{"cache_read", e.CacheRead, f.CacheRead},
 			{"cache_write", e.CacheWrite, f.CacheWrite},
+			{"cache_write_1h", e.CacheWrite1h, f.CacheWrite1h},
 		} {
 			if rate.table == "" || rate.feed == "" {
 				continue // a rate one side leaves out is not a disagreement

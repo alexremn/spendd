@@ -32,7 +32,9 @@ type Tokens struct {
 	Output     int64
 	CacheRead  int64
 	CacheWrite int64
-	Reasoning  int64
+	// CacheWrite1h is the part of CacheWrite written to a 1-hour cache.
+	CacheWrite1h int64
+	Reasoning    int64
 }
 
 // Any reports whether at least one count is positive.

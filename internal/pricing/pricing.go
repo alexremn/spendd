@@ -23,13 +23,15 @@ type TokenType string
 const (
 	Input      TokenType = "input"       // uncached input
 	CacheRead  TokenType = "cache_read"  // input served from a provider cache
-	CacheWrite TokenType = "cache_write" // input written to a provider cache
-	Output     TokenType = "output"      // output excluding reasoning
-	Reasoning  TokenType = "reasoning"   // reasoning / thinking output
+	CacheWrite TokenType = "cache_write" // input written to a provider cache, other than below
+	// CacheWrite1h is input written to Anthropic's 1-hour cache, which costs more.
+	CacheWrite1h TokenType = "cache_write_1h"
+	Output       TokenType = "output"    // output excluding reasoning
+	Reasoning    TokenType = "reasoning" // reasoning / thinking output
 )
 
 // TokenTypes lists every token type in display order.
-var TokenTypes = []TokenType{Input, CacheRead, CacheWrite, Output, Reasoning}
+var TokenTypes = []TokenType{Input, CacheRead, CacheWrite, CacheWrite1h, Output, Reasoning}
 
 // Entry is the price of one model from EffectiveFrom on.
 type Entry struct {
@@ -93,6 +95,7 @@ type fileEntry struct {
 	Output        *decimal `yaml:"output"`
 	CacheRead     *decimal `yaml:"cache_read"`
 	CacheWrite    *decimal `yaml:"cache_write"`
+	CacheWrite1h  *decimal `yaml:"cache_write_1h"`
 	Reasoning     *decimal `yaml:"reasoning"`
 	Source        string   `yaml:"source"`
 }
@@ -161,7 +164,7 @@ func (fe fileEntry) entry() (*Entry, error) {
 	}
 	for t, d := range map[TokenType]*decimal{
 		Input: fe.Input, Output: fe.Output, CacheRead: fe.CacheRead,
-		CacheWrite: fe.CacheWrite, Reasoning: fe.Reasoning,
+		CacheWrite: fe.CacheWrite, CacheWrite1h: fe.CacheWrite1h, Reasoning: fe.Reasoning,
 	} {
 		if d == nil {
 			continue

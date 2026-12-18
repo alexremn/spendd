@@ -22,7 +22,7 @@ currency: USD
 unit: per_1m_tokens
 models:
   - {provider: openai, model: gpt-test, input: 2, output: 10, cache_read: 0.5}
-  - {provider: openai, model: gpt-test, effective_from: 2026-06-01, input: 4, output: 20, cache_read: 1, cache_write: 5, reasoning: 30}
+  - {provider: openai, model: gpt-test, effective_from: 2026-06-01, input: 4, output: 20, cache_read: 1, cache_write: 5, cache_write_1h: 8, reasoning: 30}
 `
 
 var (
@@ -835,6 +835,18 @@ func TestBillableSplit(t *testing.T) {
 			exclusive: 1, reporters: "a",
 		},
 		{
+			name:  "1-hour cache writes are split from the other cache writes",
+			spans: []source.Span{tok(1, source.Tokens{Input: 1000, Output: 10, CacheWrite: 600, CacheWrite1h: 400})},
+			want: map[pricing.TokenType]int64{
+				pricing.Input: 400, pricing.CacheWrite: 200, pricing.CacheWrite1h: 400, pricing.Output: 10,
+			},
+		},
+		{
+			name:  "1-hour cache writes never exceed the cache writes they are part of",
+			spans: []source.Span{tok(1, source.Tokens{Input: 1000, CacheWrite: 100, CacheWrite1h: 500})},
+			want:  map[pricing.TokenType]int64{pricing.Input: 900, pricing.CacheWrite1h: 100},
+		},
+		{
 			name:      "cache reads fit, cache writes do not",
 			spans:     []source.Span{tok(1, source.Tokens{Input: 900, CacheRead: 800, CacheWrite: 300})},
 			want:      map[pricing.TokenType]int64{pricing.Input: 100, pricing.CacheRead: 800, pricing.CacheWrite: 300},
@@ -1005,6 +1017,33 @@ func TestUnpricedIsNeverZero(t *testing.T) {
 			t.Errorf("warnings missing %q in:\n%s", want, joined)
 		}
 	}
+}
+
+func TestOneHourCacheWritesHaveTheirOwnRate(t *testing.T) {
+	late := span(1, 0, "chat", 2_000_000, 0)
+	late.End = day2
+	late.Tokens.CacheWrite, late.Tokens.CacheWrite1h = 2_000_000, 1_000_000
+	early := span(2, 0, "chat", 1_000_000, 0) // the early entry has no cache_write_1h rate
+	early.Tokens.CacheWrite, early.Tokens.CacheWrite1h = 1_000_000, 1_000_000
+
+	res := run(t, batch(late, early), Options{})
+	got := map[string]string{}
+	for _, r := range res.Rows {
+		cost := "unpriced"
+		if r.Cost != nil {
+			cost = pricing.Decimal(r.Cost)
+		}
+		got[r.Day+" "+string(r.TokenType)] = cost
+	}
+	want := map[string]string{
+		"2026-03-01 cache_write_1h": "unpriced",
+		"2026-07-01 cache_write":    "5",
+		"2026-07-01 cache_write_1h": "8",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("costs = %v, want %v", got, want)
+	}
+	warningWith(t, res.Warnings, "UNPRICED openai/gpt-test: 1000000 tokens have no cost (no cache_write_1h rate")
 }
 
 func TestReasoningFallsBackToOutputRate(t *testing.T) {

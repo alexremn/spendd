@@ -106,12 +106,13 @@ version: "openrouter-2026-12"
 currency: USD
 unit: per_1m_tokens
 models:
-  - {provider: aws.bedrock, model: anthropic/claude-haiku-5.5, input: 0.1, output: 0.5, cache_read: 0.01, cache_write: 0.125}
+  - {provider: aws.bedrock, model: anthropic/claude-haiku-5.5, input: 0.1, output: 0.5, cache_read: 0.01, cache_write: 0.125, cache_write_1h: 0.2}
 ```
 
 A model printed twice was charged at two rates during the capture: keep the one for the window you
 reconcile. The spans carry no cache rates: for a model that caches, add `cache_read` and
-`cache_write` from its page on OpenRouter. A rate left out is reported as unpriced, not as zero. Run `analyze` again with
+`cache_write` from its page on OpenRouter, and for Anthropic models `cache_write_1h`, twice the
+input rate. A rate left out is reported as unpriced, not as zero. Run `analyze` again with
 `--prices openrouter-prices.yaml` until nothing is unpriced.
 
 Then read the `Cost check:` line. spendd prices every call on its own and compares it with what
@@ -187,8 +188,9 @@ Please report what you see, with the warnings spendd printed.
 - **Cached tokens.** OpenRouter sends `gen_ai.usage.input_tokens.cached` and
   `gen_ai.usage.input_tokens.cache_write`, both included in `gen_ai.usage.input_tokens`. spendd
   reads them since 0.1.4; earlier versions price them at the plain input rate.
-  Writes to Anthropic's 1-hour cache (`gen_ai.usage.input_tokens.cache_write_1h`) cost more than
-  5-minute ones, and spendd prices both at `cache_write`.
+  Writes to Anthropic's 1-hour cache (`gen_ai.usage.input_tokens.cache_write_1h`) cost twice the
+  input rate, more than 5-minute ones; since 0.1.6 spendd prices them at `cache_write_1h`, and
+  earlier versions at `cache_write`.
 - **Reasoning tokens** are part of `gen_ai.usage.output_tokens` and priced as output, as
   OpenRouter charges them.
 - **OpenRouter's own cost.** Spans carry `gen_ai.usage.total_cost`, OpenRouter's charge for the

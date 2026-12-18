@@ -272,6 +272,19 @@ func TestExtractOpenRouterCacheNames(t *testing.T) {
 			want:  Tokens{Input: 6525, CacheWrite: 6511},
 		},
 		{
+			name: "1-hour cache writes",
+			attrs: []string{
+				kv("gen_ai.usage.input_tokens", iv(6525)), kv("gen_ai.usage.input_tokens.cache_write", iv(6511)),
+				kv("gen_ai.usage.input_tokens.cache_write_5m", iv(2511)), kv("gen_ai.usage.input_tokens.cache_write_1h", iv(4000)),
+			},
+			want: Tokens{Input: 6525, CacheWrite: 6511, CacheWrite1h: 4000},
+		},
+		{
+			name:  "1-hour cache writes count as cache writes when the total says fewer",
+			attrs: []string{kv("gen_ai.usage.input_tokens", iv(6525)), kv("gen_ai.usage.input_tokens.cache_write_1h", iv(4000))},
+			want:  Tokens{Input: 6525, CacheWrite: 4000, CacheWrite1h: 4000},
+		},
+		{
 			name: "semantic-convention names win",
 			attrs: []string{
 				oneUsage,
@@ -294,7 +307,7 @@ func TestExtractOpenRouterCacheNames(t *testing.T) {
 			}
 		})
 	}
-	for _, key := range []string{"gen_ai.usage.input_tokens.cached", "gen_ai.usage.input_tokens.cache_write"} {
+	for _, key := range []string{"gen_ai.usage.input_tokens.cached", "gen_ai.usage.input_tokens.cache_write", "gen_ai.usage.input_tokens.cache_write_1h"} {
 		t.Run("invalid "+key, func(t *testing.T) {
 			b := extract(t, tracesRequest(nil, spanJSON(usageFields, oneUsage, kv(key, iv(-1)))))
 			if len(b.Spans) != 0 || b.Stats.InvalidSpans != 1 {

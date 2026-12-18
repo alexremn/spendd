@@ -176,7 +176,8 @@ func compareCopies(a, b source.Span) int {
 	ta, tb := a.Tokens, b.Tokens
 	return cmp.Or(
 		cmp.Compare(total(ta), total(tb)), cmp.Compare(ta.Input, tb.Input), cmp.Compare(ta.Output, tb.Output),
-		cmp.Compare(ta.CacheRead, tb.CacheRead), cmp.Compare(ta.CacheWrite, tb.CacheWrite), cmp.Compare(ta.Reasoning, tb.Reasoning),
+		cmp.Compare(ta.CacheRead, tb.CacheRead), cmp.Compare(ta.CacheWrite, tb.CacheWrite), cmp.Compare(ta.CacheWrite1h, tb.CacheWrite1h),
+		cmp.Compare(ta.Reasoning, tb.Reasoning),
 		a.End.Compare(b.End), a.Start.Compare(b.Start), bytes.Compare(a.Parent[:], b.Parent[:]),
 		compareResources(a.Resource, b.Resource), bytes.Compare(a.Emitter[:], b.Emitter[:]),
 		cmp.Compare(a.Operation, b.Operation), cmp.Compare(a.Provider, b.Provider),

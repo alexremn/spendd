@@ -96,6 +96,7 @@ every JSON output and in `spendd version`. Upstream has not tagged a release yet
 | output tokens (incl. reasoning) | `gen_ai.usage.output_tokens` | `gen_ai.usage.completion_tokens` |
 | cache read | `gen_ai.usage.cache_read.input_tokens` | — |
 | cache write | `gen_ai.usage.cache_write.input_tokens` | `gen_ai.usage.cache_creation.input_tokens` |
+| of which 1-hour cache writes | `gen_ai.usage.input_tokens.cache_write_1h` (OpenRouter's; semconv has none) | — |
 | reasoning | `gen_ai.usage.reasoning.output_tokens` | — |
 | environment (resource) | `deployment.environment.name` | `deployment.environment` |
 
@@ -218,7 +219,8 @@ so they are split before pricing:
 |---|---|
 | `input` | input − cache_read − cache_write |
 | `cache_read` | cache_read |
-| `cache_write` | cache_write |
+| `cache_write` | cache_write − cache_write_1h |
+| `cache_write_1h` | cache_write_1h (Anthropic's 1-hour cache, priced at its own rate) |
 | `output` | output − reasoning |
 | `reasoning` | reasoning |
 

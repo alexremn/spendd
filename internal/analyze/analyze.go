@@ -406,7 +406,7 @@ func add(agg map[bucket]int64, recs []record, signal string, found map[conventio
 
 // billable splits reported totals into billable token counts, in pricing.TokenTypes order.
 // None goes below zero when cv was inferred from a superset of the records split.
-func billable(t source.Tokens, cv convention) [5]int64 {
+func billable(t source.Tokens, cv convention) [6]int64 {
 	input, output := t.Input, t.Output
 	if !cv.read {
 		input -= t.CacheRead
@@ -417,7 +417,9 @@ func billable(t source.Tokens, cv convention) [5]int64 {
 	if !cv.reasoning {
 		output -= t.Reasoning
 	}
-	return [...]int64{input, t.CacheRead, t.CacheWrite, output, t.Reasoning}
+	// The 1-hour writes are part of the cache writes; a larger count is capped to them.
+	writes1h := min(t.CacheWrite1h, t.CacheWrite)
+	return [...]int64{input, t.CacheRead, t.CacheWrite - writes1h, writes1h, output, t.Reasoning}
 }
 
 // list renders up to five names.

@@ -35,7 +35,7 @@ func TestEmbeddedTableIsValid(t *testing.T) {
 	if !ok {
 		t.Fatal("claude-sonnet-5-5 not in embedded table")
 	}
-	for typ, want := range map[TokenType]string{Input: "2", Output: "10", CacheRead: "0.1", CacheWrite: "2.5", Reasoning: "10"} {
+	for typ, want := range map[TokenType]string{Input: "2", Output: "10", CacheRead: "0.1", CacheWrite: "2.5", CacheWrite1h: "4", Reasoning: "10"} {
 		r, ok := e.Rate(typ)
 		if !ok || Decimal(r) != want {
 			t.Errorf("%s rate = %v (ok=%v), want %s", typ, r, ok, want)
@@ -46,14 +46,39 @@ func TestEmbeddedTableIsValid(t *testing.T) {
 	}
 }
 
+// Anthropic charges 2x the input rate for writes to its 1-hour cache, on every model.
+func TestEmbeddedAnthropicOneHourCacheWrites(t *testing.T) {
+	tbl, err := Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, es := range tbl.entries {
+		for _, e := range es {
+			if e.Provider != "anthropic" {
+				continue
+			}
+			n++
+			in, _ := e.Rate(Input)
+			got, ok := e.Rate(CacheWrite1h)
+			if want := new(big.Rat).Mul(in, big.NewRat(2, 1)); !ok || got.Cmp(want) != 0 {
+				t.Errorf("%s cache_write_1h = %v (ok=%v), want %s", e.Ref(), got, ok, Decimal(want))
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("no anthropic entries in the embedded table")
+	}
+}
+
 // Spot checks of the embedded rows; "-" is a rate the table leaves out.
 func TestEmbeddedTableRows(t *testing.T) {
 	tbl, err := Default()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tbl.Version != "2026-12-09" || tbl.VerifiedOn != "2026-12-06" {
-		t.Errorf("version %q verified on %q, want 2026-12-09 verified on 2026-12-06", tbl.Version, tbl.VerifiedOn)
+	if tbl.Version != "2026-12-18" || tbl.VerifiedOn != "2026-12-06" {
+		t.Errorf("version %q verified on %q, want 2026-12-18 verified on 2026-12-06", tbl.Version, tbl.VerifiedOn)
 	}
 	for _, tt := range []struct {
 		provider, model                      string

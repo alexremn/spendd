@@ -7,11 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-18
+
 ### Changed
 
 - The OpenRouter guide's bill step renames the bill's providers (routing slugs such as
   `amazon-bedrock`) to the names in the spans, and keeps only the days the capture covers. It was
   checked against a real bill, which `reconcile` matched in full.
+
+### Fixed
+
+- Writes to Anthropic's 1-hour cache are priced at their own rate, twice the input price, not at
+  the 5-minute cache-write rate (1.25x). They have a new token type, `cache_write_1h`, and price
+  tables a matching `cache_write_1h` rate; spendd reads the count from OpenRouter Broadcast
+  (`gen_ai.usage.input_tokens.cache_write_1h`). Without that rate they are reported as unpriced.
+  The embedded table has it for every Anthropic model, and its version is now 2026-12-18.
 
 ## [0.1.5] - 2026-12-16
 

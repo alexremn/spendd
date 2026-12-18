@@ -131,6 +131,9 @@ func tokensOf(attrs pcommon.Map) (t Tokens, deprecated, ok bool) {
 	}
 	t.CacheRead = read(orOpenRouter(keyCacheReadTokens, keyCacheReadTokensOpenRouter), "")
 	t.CacheWrite = read(orOpenRouter(keyCacheWriteTokens, keyCacheWriteTokensOpenRouter), keyCacheWriteTokensLegacy)
+	t.CacheWrite1h = read(keyCacheWrite1hTokensOpenRouter, "")
+	// 1-hour writes are cache writes, also where the total is missing or says fewer.
+	t.CacheWrite = max(t.CacheWrite, t.CacheWrite1h)
 	t.Reasoning = read(keyReasoningTokens, "")
 	return t, deprecated, ok
 }
