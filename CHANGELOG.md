@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The OpenRouter guide's bill step renames the bill's providers (routing slugs such as
+  `amazon-bedrock`) to the names in the spans, and keeps only the days the capture covers. It was
+  checked against a real bill, which `reconcile` matched in full.
+
 ## [0.1.5] - 2026-12-16
 
 ### Added
