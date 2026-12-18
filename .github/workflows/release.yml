@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   # Runs dependency code and tests (make check) with a read-only token and no
-  # stored credentials.
+  # stored credentials beyond a Docker Hub token that can only pull public images.
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -42,6 +42,22 @@ jobs:
             || { echo "::error::origin/main is missing from the checkout"; exit 1; }
           git merge-base --is-ancestor "$SHA" refs/remotes/origin/main \
             || { echo "::error::$SHA is not on main; refusing to release"; exit 1; }
+
+      # Docker Hub limits anonymous pulls per IP, and shared runners hit it: v0.1.5 failed on
+      # 429s for 40 minutes. A token scoped to "Public Repo Read-only" lifts the limit and can do
+      # nothing else, so it is safe next to dependency code. Without the secrets, pulls stay
+      # anonymous.
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$DOCKERHUB_USERNAME" || -z "$DOCKERHUB_TOKEN" ]]; then
+            echo "::warning::DOCKERHUB_USERNAME or DOCKERHUB_TOKEN is not set; pulling from Docker Hub anonymously"
+            exit 0
+          fi
+          echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
 
       - run: make check
 
@@ -93,6 +109,19 @@ jobs:
             exit 1
           fi
           echo "no release $TAG yet"
+
+      # As in the verify job: make dist and make image pull from Docker Hub too.
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$DOCKERHUB_USERNAME" || -z "$DOCKERHUB_TOKEN" ]]; then
+            echo "::warning::DOCKERHUB_USERNAME or DOCKERHUB_TOKEN is not set; pulling from Docker Hub anonymously"
+            exit 0
+          fi
+          echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
 
       - run: make dist VERSION="$TAG"
 
