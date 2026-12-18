@@ -2,7 +2,7 @@
 
 This guide gets you to a first `reconcile`; where it goes wrong is worth a
 [Wrong total](https://github.com/alexremn/spendd/issues/new?template=wrong_total.md) issue. What
-the traces and the bill carry was checked against a real account on 2026-12-16, where
+the traces and the bill carry was checked against a real account, where
 `reconcile` matched the bill on every provider and model.
 
 You need an OpenRouter account with traffic, a **management key** (for the bill), Docker, `jq`,
@@ -141,7 +141,7 @@ capture covers.
 curl -s https://openrouter.ai/api/v1/activity \
   -H "Authorization: Bearer $OPENROUTER_MANAGEMENT_KEY" > activity.json
 
-FROM=2026-12-16
+FROM=2026-12-01  # the first whole UTC day your capture covers
 jq -r --arg from "$FROM" --slurpfile capture capture/genai.jsonl '
   ([$capture[] | .. | objects | select(has("attributes"))
     | reduce .attributes[]? as $a ({}; .[$a.key] = $a.value.stringValue)
@@ -196,7 +196,7 @@ Please report what you see, with the warnings spendd printed.
 - **OpenRouter's own cost.** Spans carry `gen_ai.usage.total_cost`, OpenRouter's charge for the
   call, and spendd checks its own price of each call against it. On the checked requests, with
   and without cache hits, every call matched exactly.
-- **The bill.** On 2026-12-16, $0.0146 over three providers, `reconcile` attributed all of it.
+- **The bill.** Over three providers, `reconcile` attributed all of it.
   Open: calls on your own provider keys (BYOK), which were not part of the check.
 
 When you are done: `docker rm -f spendd-otelcol`, and remove the destination in OpenRouter.
