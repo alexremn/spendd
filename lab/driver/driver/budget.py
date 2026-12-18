@@ -213,8 +213,7 @@ def check_bill(work, day):
     ok = work / "bill" / f"day{day - 1}.ok"
     if day > 1 and not ok.exists():
         raise Refused(f"bill/day{day - 1}.ok is missing: day {day} waits until the day {day - 1} bill is within 20% "
-                      "of the ledger. lab-bill will write it after that comparison; until it exists, write it "
-                      f"by hand once you have checked the bill: mkdir -p lab/.work/bill && touch lab/.work/bill/day{day - 1}.ok")
+                      "of the ledger. Run make lab-bill: it compares them and writes the file")
 
 
 def check_day(records, run, today):

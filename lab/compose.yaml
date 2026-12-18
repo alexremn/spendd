@@ -124,6 +124,8 @@ services:
   tools:
     build: ./tools
     profiles: ["tools"]
+    # Talks to no other service; the default bridge means lab-bill leaves no project network behind.
+    network_mode: bridge
     environment:
       SPENDD_LAB_ADMIN_KEY: ${SPENDD_LAB_ADMIN_KEY:-}
     volumes:

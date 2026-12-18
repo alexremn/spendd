@@ -175,10 +175,10 @@ LAB_CHECK_SH = $(LAB_COMPOSE) --profile tools build -q tools && \
 		echo "lab-check failed: wrote $(LAB_CHECK_FAILED); lab-preflight and lab-run refuse to start until it is deleted"; \
 		exit $$s; }
 
-.PHONY: lab-build lab-test lab-selftest lab-preflight lab-run lab-check lab-down
+.PHONY: lab-build lab-test lab-selftest lab-preflight lab-run lab-check lab-bill lab-down
 
 # compose.yaml requires LAB_RUN, the capture directory; targets that capture nothing get a placeholder.
-lab-build lab-test lab-check lab-down: export LAB_RUN = none
+lab-build lab-test lab-check lab-bill lab-down: export LAB_RUN = none
 lab-selftest: export LAB_RUN = selftest
 lab-preflight: export LAB_RUN = preflight
 lab-run: export LAB_RUN = day$(DAY)
@@ -248,6 +248,10 @@ lab-preflight lab-run: ## paid: preflight, or one day of traffic with DAY=n; the
 
 lab-check: ## free: canary and key scan over capture, ledger, logs and driver output
 	@for_run="$(LAB_CHECK_FOR)"; $(LAB_CHECK_SH)
+
+lab-bill: ## free: poll Anthropic's bill, compare it with the ledger, write bill/dayN.ok when it agrees
+	@test -f lab/.env || { echo "lab/.env is missing: copy lab/.env.example to lab/.env and fill it in"; exit 2; }; \
+	$(LAB_RUN_TOOL) -T tools python bill.py
 
 lab-down: ## stop and remove the lab stack
 	$(LAB_DOWN)

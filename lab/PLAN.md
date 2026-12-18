@@ -125,9 +125,10 @@ What the driver cannot check is the price list it multiplies by. The two models'
 read from Anthropic's pricing page and the SDK reference on 2026-11-14 and are tested against
 spendd's own table. The first bill is the real check: day 2 does not start until the day 1 bill
 is within 20% of the ledger. The driver enforces the wait: `run --day n` for n > 1, dry run
-included, refuses unless `lab/.work/bill/day{n-1}.ok` exists. `make lab-bill` will write that file
-after the 20% comparison; until it is built, you write it by hand
-(`mkdir -p lab/.work/bill && touch lab/.work/bill/day1.ok`) after checking the bill against the ledger.
+included, refuses unless `lab/.work/bill/day{n-1}.ok` exists. `make lab-bill` writes that file once
+the day's UTC date is over, the ledger's tokens are in the bill, and every model's bill is within
+20% of the ledger; it removes the file if a later poll disagrees. A date's bill covers all of its
+calls, so preflight counts with the day that shares its date.
 
 - The driver refuses to start within 45 minutes of UTC midnight, and refuses a `DAY` whose UTC
   date another day already used.
@@ -145,7 +146,7 @@ are missing. A lab-check failure in the same run wins: the exit status is then l
   again on the same UTC date; done jobs are skipped.
 - Stopped at the $15 cap or at the midnight margin: the day stays partial. It cannot be finished
   on a later date (a day's traffic sits on one UTC date), so don't try. Check its bill as for any
-  day, write its `.ok`, and go on to the next day.
+  day, run `make lab-bill`, and go on to the next day.
 - Comparisons treat a partial day like a full one: ledger, spendd and bill are compared per UTC
   date and model over the calls that were made, so a missing tail changes volume, not agreement.
   Only the day-multiplier check weakens: for a partial day, compare a date's volume with the
@@ -200,7 +201,7 @@ report as a cross-check.**
 account has a discount", which the legacy report cannot. So `spendd reconcile` gets a second
 format, `anthropic-analytics-cost`; the existing adapter stays.
 
-`make lab-bill` saves, for the lab workspace and the run dates: `analytics/cost` by model, day,
+`make lab-bill` saves, for the run dates (and refuses if more than one workspace has spend on them): `analytics/cost` by model, day,
 cost type and token type; `analytics/usage` by model and day (billed *tokens*, which separates a
 counting gap from a pricing gap); and the legacy `cost_report`. Every poll appends
 `data_refreshed_at` and the day totals to a poll log, which is how the lag gets measured.
@@ -291,18 +292,17 @@ lab/
 | `make lab-reconcile` | no | spendd in three modes against ledger and bill; writes the aggregates. |
 | `make lab-down` | no | Stop and remove the stack. |
 
-1. Preflight, fix wiring, day 1. Then build `lab-bill`, `lab-reconcile` and the
+1. Preflight, fix wiring, day 1. Then build `lab-reconcile` and the
    `anthropic-analytics-cost` format against the first real responses.
-2. Day 2 on a later UTC date, once the day 1 bill has arrived and agrees with the ledger. Until
-   `lab-bill` exists, write `lab/.work/bill/day1.ok` by hand after checking; the driver refuses
-   day 2 without it, and day 3 without `day2.ok`. The bill usually lands within 4 hours and can
+2. Day 2 on a later UTC date, once `make lab-bill` has written `lab/.work/bill/day1.ok`; the
+   driver refuses day 2 without it, and day 3 without `day2.ok`. The bill usually lands within 4 hours and can
    take 24, so day 2 may slip a day. Then day 3.
 3. Bill polls after each day; reconcile once day 3 is covered by `data_refreshed_at`.
 4. Fixes with fixtures from the real capture, then `docs/VALIDATION.md` and the verdict in `docs/design/spike-result.md`.
 
 Built and passing without a key: `lab-build`, `lab-test`, `lab-selftest`, `lab-check`,
-`lab-preflight` and `lab-run` (both refuse to start without `lab/.env`). Not built yet:
-`lab-bill`, `lab-reconcile`, the fixture sanitizer.
+`lab-preflight`, `lab-run` and `lab-bill` (these three refuse to start without `lab/.env`). Not
+built yet: `lab-reconcile`, the fixture sanitizer.
 
 ## Decisions worth revisiting
 
