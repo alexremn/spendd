@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A gateway's record that names no provider takes the provider of the calling span around it.
+  LiteLLM sends `gen_ai.system` as an empty string, so calls through it were left unpriced.
+- Cache tokens under OpenLLMetry's older names, `gen_ai.usage.cache_read_input_tokens` and
+  `gen_ai.usage.cache_creation_input_tokens` (still sent by 0.47.x), are read as cache reads and
+  writes. They were priced as plain input.
+
 ## [0.1.6] - 2026-12-18
 
 ### Changed

@@ -74,8 +74,12 @@ func selectSpans(b *source.Batch, c *Counting, warn *warnings) selection {
 		sel.services[s.Resource] = true
 		sel.usage = append(sel.usage, s)
 	}
+	above := usageAbove(b.Links, sel.usage)
+	// The own view stays as each service reported it: it is compared with the service's own
+	// metrics, which name the same provider. Everything else sees the filled-in providers.
+	sel.own = ownView(sel.usage, above)
+	sel.usage = withCallerProviders(sel.usage, above)
 	spans := sel.usage
-	above := usageAbove(b.Links, spans)
 
 	around := make([]bool, len(spans)) // has a usage span beneath it
 	for i := range spans {
@@ -103,9 +107,28 @@ func selectSpans(b *source.Batch, c *Counting, warn *warnings) selection {
 	}
 	warnShortfall(spans, above, around, leafAt, conventions(evidence(spans)), warn)
 
-	sel.own = ownView(spans, above)
 	sel.counted = uniqueResponses(leaves, c)
 	return sel
+}
+
+// withCallerProviders returns the spans with a provider filled in where a span names none
+// (LiteLLM sends gen_ai.system as ""): the provider of the nearest usage span around it,
+// through spans that repeat the same call. An agent's span sums several calls, so the walk
+// stops there.
+func withCallerProviders(spans []source.Span, above []int) []source.Span {
+	filled := slices.Clone(spans)
+	for i := range filled {
+		if filled[i].Provider != "" {
+			continue
+		}
+		for j, hops := above[i], 0; j >= 0 && hops < maxChecked && !aggregating[spans[j].Operation]; j, hops = above[j], hops+1 {
+			if spans[j].Provider != "" {
+				filled[i].Provider = spans[j].Provider
+				break
+			}
+		}
+	}
+	return filled
 }
 
 // topmost returns, for each span, the index of the outermost usage span above it, or its

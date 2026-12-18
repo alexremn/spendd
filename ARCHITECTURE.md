@@ -94,8 +94,8 @@ every JSON output and in `spendd version`. Upstream has not tagged a release yet
 | provider | `gen_ai.provider.name` | `gen_ai.system` (old values `vertex_ai`, `gemini`, `az.ai.inference`, `az.ai.openai` are mapped) |
 | input tokens (incl. cached) | `gen_ai.usage.input_tokens` | `gen_ai.usage.prompt_tokens` |
 | output tokens (incl. reasoning) | `gen_ai.usage.output_tokens` | `gen_ai.usage.completion_tokens` |
-| cache read | `gen_ai.usage.cache_read.input_tokens` | — |
-| cache write | `gen_ai.usage.cache_write.input_tokens` | `gen_ai.usage.cache_creation.input_tokens` |
+| cache read | `gen_ai.usage.cache_read.input_tokens` | `gen_ai.usage.cache_read_input_tokens` (OpenLLMetry) |
+| cache write | `gen_ai.usage.cache_write.input_tokens` | `gen_ai.usage.cache_creation.input_tokens`, `gen_ai.usage.cache_creation_input_tokens` (OpenLLMetry) |
 | of which 1-hour cache writes | `gen_ai.usage.input_tokens.cache_write_1h` (OpenRouter's; semconv has none) | — |
 | reasoning | `gen_ai.usage.reasoning.output_tokens` | — |
 | environment (resource) | `deployment.environment.name` | `deployment.environment` |
@@ -135,6 +135,10 @@ separately — *which span is the record* and *who is charged*:
    same service or another — is not counted: it repeats the calls it wraps. The innermost span is
    the closest to the provider, so its provider, model, tokens and response ID are the ones
    priced. An agent or tool span with nothing beneath it *is* counted: it is the only record.
+   When the innermost span names no provider (LiteLLM sends an empty `gen_ai.system`), it takes
+   the provider of the nearest usage span around it that names one, never across an agent's
+   span, which sums several calls. The service's own view, compared with its metrics, keeps
+   the provider as reported.
 5. **The outermost service is charged.** The counted record is attributed to the service of the
    outermost usage span above it. When an application calls an instrumented gateway, the row
    carries the gateway's provider and model and the application's service and team: the caller

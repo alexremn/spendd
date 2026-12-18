@@ -217,6 +217,31 @@ func TestExtractDeprecatedNames(t *testing.T) {
 			want: Span{Provider: "openai", Tokens: Tokens{Input: 500, Output: 80, CacheWrite: 40}, Deprecated: true},
 		},
 		{
+			// opentelemetry-instrumentation-anthropic 0.47.5, from the validation lab's preflight.
+			name: "OpenLLMetry's cache names",
+			attrs: []string{
+				kv("gen_ai.system", sv("Anthropic")),
+				kv("gen_ai.usage.prompt_tokens", iv(1629)),
+				kv("gen_ai.usage.cache_read_input_tokens", iv(12)),
+				kv("gen_ai.usage.cache_creation_input_tokens", iv(1390)),
+			},
+			want: Span{Provider: "Anthropic", Tokens: Tokens{Input: 1629, CacheRead: 12, CacheWrite: 1390}, Deprecated: true},
+		},
+		{
+			name:  "an OpenLLMetry cache name alone is deprecated",
+			attrs: []string{kv("gen_ai.usage.input_tokens", iv(100)), kv("gen_ai.usage.cache_read_input_tokens", iv(40))},
+			want:  Span{Tokens: Tokens{Input: 100, CacheRead: 40}, Deprecated: true},
+		},
+		{
+			name: "current cache names win over OpenLLMetry's",
+			attrs: []string{
+				kv("gen_ai.usage.input_tokens", iv(100)),
+				kv("gen_ai.usage.cache_read.input_tokens", iv(40)), kv("gen_ai.usage.cache_read_input_tokens", iv(999)),
+				kv("gen_ai.usage.cache_write.input_tokens", iv(5)), kv("gen_ai.usage.cache_creation_input_tokens", iv(999)),
+			},
+			want: Span{Tokens: Tokens{Input: 100, CacheRead: 40, CacheWrite: 5}},
+		},
+		{
 			name:  "deprecated provider with current tokens",
 			attrs: []string{kv("gen_ai.system", sv("openai")), kv("gen_ai.usage.input_tokens", iv(5))},
 			want:  Span{Provider: "openai", Tokens: Tokens{Input: 5}, Deprecated: true},

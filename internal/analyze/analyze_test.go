@@ -72,6 +72,7 @@ func of(s source.Span, r source.Resource) source.Span {
 }
 
 func withResponse(s source.Span, id string) source.Span { s.ResponseID = id; return s }
+func withCacheRead(s source.Span, n int64) source.Span  { s.Tokens.CacheRead = n; return s }
 
 func inTrace(s source.Span, trace byte) source.Span { s.Trace = [16]byte{trace}; return s }
 
@@ -628,6 +629,27 @@ func TestOutermostServiceGetsTheInnermostRecord(t *testing.T) {
 			name:     "a caller reporting only output gets the gateway's full record",
 			batch:    gatewayFor(0),
 			want:     map[string]int64{"a/anthropic/real/input": 1000, "a/anthropic/real/output": 100},
+			counting: Counting{SpansCounted: 1, WrapperSpans: 1, DownstreamSpans: 1},
+		},
+		{
+			// LiteLLM sends gen_ai.system as "", so its record names no provider.
+			name: "a gateway's record without a provider takes the caller's",
+			batch: withHops(batch(
+				call(1, 0, "chat", svcA, "anthropic", "real", 1000, 100),
+				withResponse(call(3, 2, "chat", svcB, "", "real", 1000, 100), "R"),
+			), hop(2, 1)),
+			want:     map[string]int64{"a/anthropic/real/input": 1000, "a/anthropic/real/output": 100},
+			counting: Counting{SpansCounted: 1, WrapperSpans: 1, DownstreamSpans: 1},
+		},
+		{
+			// The gateway's input excludes its cache reads, which only its own record shows:
+			// the evidence must be read under the provider the record is priced with.
+			name: "a gateway's record without a provider keeps its own cache convention",
+			batch: withHops(batch(
+				call(1, 0, "chat", svcA, "anthropic", "real", 0, 100),
+				withCacheRead(withResponse(call(3, 2, "chat", svcB, "", "real", 239, 100), "R"), 1200),
+			), hop(2, 1)),
+			want:     map[string]int64{"a/anthropic/real/input": 239, "a/anthropic/real/cache_read": 1200, "a/anthropic/real/output": 100},
 			counting: Counting{SpansCounted: 1, WrapperSpans: 1, DownstreamSpans: 1},
 		},
 		{

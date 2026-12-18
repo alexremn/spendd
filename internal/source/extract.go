@@ -109,10 +109,13 @@ func providerOf(attrs pcommon.Map) (string, bool) {
 // when a present attribute is not a non-negative whole number.
 func tokensOf(attrs pcommon.Map) (t Tokens, deprecated, ok bool) {
 	ok = true
-	read := func(current, legacy string) int64 {
+	read := func(current string, legacy ...string) int64 {
 		v, present, valid := count(attrs, current)
-		if !present && legacy != "" {
-			v, present, valid = count(attrs, legacy)
+		for _, name := range legacy {
+			if present {
+				break
+			}
+			v, present, valid = count(attrs, name)
 			deprecated = deprecated || present
 		}
 		if present && !valid {
@@ -129,12 +132,12 @@ func tokensOf(attrs pcommon.Map) (t Tokens, deprecated, ok bool) {
 		}
 		return openRouter
 	}
-	t.CacheRead = read(orOpenRouter(keyCacheReadTokens, keyCacheReadTokensOpenRouter), "")
-	t.CacheWrite = read(orOpenRouter(keyCacheWriteTokens, keyCacheWriteTokensOpenRouter), keyCacheWriteTokensLegacy)
-	t.CacheWrite1h = read(keyCacheWrite1hTokensOpenRouter, "")
+	t.CacheRead = read(orOpenRouter(keyCacheReadTokens, keyCacheReadTokensOpenRouter), keyCacheReadTokensOpenLLMetry)
+	t.CacheWrite = read(orOpenRouter(keyCacheWriteTokens, keyCacheWriteTokensOpenRouter), keyCacheWriteTokensLegacy, keyCacheWriteTokensOpenLLMetry)
+	t.CacheWrite1h = read(keyCacheWrite1hTokensOpenRouter)
 	// 1-hour writes are cache writes, also where the total is missing or says fewer.
 	t.CacheWrite = max(t.CacheWrite, t.CacheWrite1h)
-	t.Reasoning = read(keyReasoningTokens, "")
+	t.Reasoning = read(keyReasoningTokens)
 	return t, deprecated, ok
 }
 

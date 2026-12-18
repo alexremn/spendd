@@ -40,6 +40,10 @@ const (
 	keyInputTokensLegacy      = "gen_ai.usage.prompt_tokens"
 	keyOutputTokensLegacy     = "gen_ai.usage.completion_tokens"
 	keyCacheWriteTokensLegacy = "gen_ai.usage.cache_creation.input_tokens"
+
+	// OpenLLMetry's names before it moved to the semantic conventions (0.47.5 still sends them).
+	keyCacheReadTokensOpenLLMetry  = "gen_ai.usage.cache_read_input_tokens"
+	keyCacheWriteTokensOpenLLMetry = "gen_ai.usage.cache_creation_input_tokens"
 )
 
 // DeprecatedNames lists the deprecated attribute and metric names spendd still accepts.
@@ -48,6 +52,8 @@ var DeprecatedNames = []string{
 	keyInputTokensLegacy,
 	keyOutputTokensLegacy,
 	keyCacheWriteTokensLegacy,
+	keyCacheReadTokensOpenLLMetry,
+	keyCacheWriteTokensOpenLLMetry,
 	keyEnvironmentLegacy,
 	MetricTokenUsageLegacy,
 }
