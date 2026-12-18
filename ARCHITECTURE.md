@@ -137,8 +137,7 @@ separately — *which span is the record* and *who is charged*:
    priced. An agent or tool span with nothing beneath it *is* counted: it is the only record.
    When the innermost span names no provider (LiteLLM sends an empty `gen_ai.system`), it takes
    the provider of the nearest usage span around it that names one, never across an agent's
-   span, which sums several calls. The service's own view, compared with its metrics, keeps
-   the provider as reported.
+   span, which sums several calls.
 5. **The outermost service is charged.** The counted record is attributed to the service of the
    outermost usage span above it. When an application calls an instrumented gateway, the row
    carries the gateway's provider and model and the application's service and team: the caller
@@ -206,12 +205,17 @@ usage on spans.
 **Cross-check.** Spans are often sampled; metrics are not. In `auto` mode the metrics of a
 span-counted service are not counted, but they are compared with that service's own spans:
 
-- input or output totals differ by more than 5% → a warning with both numbers;
+- input or output totals differ by more than 5% → a warning with both numbers. Metrics may
+  leave cached tokens out of input, or reasoning out of output, where the spans of the same
+  instrumentation include them, so a metric total that matches the span total either way
+  passes. A sampled service still shows: its output differs whatever its cache share;
 - the metrics name provider/models that no span of the service reports → a warning with the
-  tokens that are therefore not counted.
+  tokens that are therefore not counted. Providers and models are compared case-insensitively;
+  metrics that name no provider (LiteLLM's) are traced by any span of the model.
 
 A service is compared through its own innermost spans, so a gateway whose calls are charged to
-its callers is still checked against its own metrics.
+its callers is still checked against its own metrics. A response the service reports on two
+spans (a framework's and the SDK's, even in separate traces) is compared once.
 
 Both suggest `--count-from metrics`. The tool does not switch by itself: it cannot tell sampled
 spans from double-emitted metrics.

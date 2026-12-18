@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/alexremn/spendd/internal/pricing"
@@ -309,12 +310,22 @@ func toRecords(sums map[recordKey]kindSums) ([]record, error) {
 // ponytail: fixed 5% threshold; make it an option if real data needs another value.
 const crossCheckTolerance = 0.05
 
-// inOut is reported input and output totals: input with cached, output with reasoning.
-// Floats, because these sums are only compared and must not wrap.
-type inOut struct{ in, out float64 }
+// inOut is reported input and output totals: input with cached, output with reasoning,
+// and for spans also input without cached and output without reasoning, since metrics of
+// the same instrumentation may leave them out. Floats, because these sums are only
+// compared and must not wrap.
+type inOut struct{ in, out, inFresh, outFresh float64 }
 
 func (t inOut) plus(tokens source.Tokens) inOut {
-	return inOut{t.in + float64(tokens.Input), t.out + float64(tokens.Output)}
+	return inOut{in: t.in + float64(tokens.Input), out: t.out + float64(tokens.Output)}
+}
+
+// plusBillable adds a span's billable split, in pricing.TokenTypes order.
+func (t inOut) plusBillable(b [6]int64) inOut {
+	return inOut{
+		in: t.in + float64(b[0]+b[1]+b[2]+b[3]), out: t.out + float64(b[4]+b[5]),
+		inFresh: t.inFresh + float64(b[0]), outFresh: t.outFresh + float64(b[4]),
+	}
 }
 
 // crossCheck compares, for services counted from spans, the spans with the service's
@@ -322,7 +333,13 @@ func (t inOut) plus(tokens source.Tokens) inOut {
 // so span-derived cost can be silently low; metrics can also name models that no span of
 // the service reports. Nothing counted is changed: the metrics are converted with
 // throwaway counters, warnings and window.
-func crossCheck(own []source.Span, points []source.Point, covered func(source.Resource) bool, warn *warnings) {
+//
+// Spans are split by the conventions found for counting (own is a subset of the spans they
+// were inferred from, so no split goes below zero), and a metric total passes when it
+// matches the span total with or without cached input, or reasoning output, since metrics
+// may leave those out where spans include them. A sampled service still shows: its output
+// differs whatever its cache share.
+func crossCheck(own []source.Span, points []source.Point, covered func(source.Resource) bool, found map[conventionKey]convention, warn *warnings) {
 	metrics, err := metricUsage(points, func(r source.Resource) bool { return !covered(r) }, &Counting{}, newWarnings(), &Result{})
 	if err != nil {
 		warn.add(fmt.Sprintf("span/metric cross-check skipped: %v", err))
@@ -343,9 +360,11 @@ func crossCheck(own []source.Span, points []source.Point, covered func(source.Re
 		if !slices.ContainsFunc(measured[name], func(m source.Resource) bool { return sameService(s.Resource, m) }) {
 			continue
 		}
-		bySpans[name] = bySpans[name].plus(s.Tokens)
+		bySpans[name] = bySpans[name].plusBillable(billable(s.Tokens, found[conventionKey{s.Emitter, s.Provider}]))
 		for _, m := range []string{s.RequestModel, s.ResponseModel} {
-			traced[modelKey{name, s.Provider, pricing.BaseModel(m)}] = true
+			// Metrics without a provider (LiteLLM's) are traced by any span of the model.
+			traced[modelKey{name, strings.ToLower(s.Provider), pricing.BaseModel(m)}] = true
+			traced[modelKey{name, "", pricing.BaseModel(m)}] = true
 		}
 	}
 	byMetrics := map[string]inOut{}
@@ -354,7 +373,7 @@ func crossCheck(own []source.Span, points []source.Point, covered func(source.Re
 		name := r.res.ServiceName
 		byMetrics[name] = byMetrics[name].plus(r.tokens)
 		tokens := float64(r.tokens.Input) + float64(r.tokens.Output)
-		if base := pricing.BaseModel(r.model); !traced[modelKey{name, r.provider, base}] && tokens > 0 {
+		if base := pricing.BaseModel(r.model); !traced[modelKey{name, strings.ToLower(r.provider), base}] && tokens > 0 {
 			if untraced[name] == nil {
 				untraced[name] = map[string]float64{}
 			}
@@ -363,9 +382,10 @@ func crossCheck(own []source.Span, points []source.Point, covered func(source.Re
 	}
 	const advice = "spans may be sampled or not cover every call; compare with --count-from metrics"
 	for name, m := range byMetrics {
-		if s := bySpans[name]; differs(s.in, m.in) || differs(s.out, m.out) {
-			warn.add(fmt.Sprintf("service %q: spans report %.0f input / %.0f output tokens but its metrics report %.0f / %.0f; %s",
-				orUnknown(name), s.in, s.out, m.in, m.out, advice))
+		s := bySpans[name]
+		if (differs(s.in, m.in) && differs(s.inFresh, m.in)) || (differs(s.out, m.out) && differs(s.outFresh, m.out)) {
+			warn.add(fmt.Sprintf("service %q: spans report %.0f input (%.0f cached) / %.0f output tokens but its metrics report %.0f / %.0f; %s",
+				orUnknown(name), s.in, s.in-s.inFresh, s.out, m.in, m.out, advice))
 		}
 	}
 	for name, models := range untraced {

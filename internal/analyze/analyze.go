@@ -180,7 +180,7 @@ func Run(b *source.Batch, opts Options) (*Result, error) {
 	}
 	covered.warn(warn)
 	if opts.CountFrom == CountAuto {
-		crossCheck(sel.own, b.Points, covered.has, warn)
+		crossCheck(sel.own, b.Points, covered.has, found, warn)
 	}
 	if res.Rows, err = price(agg, opts, warn); err != nil {
 		return nil, err

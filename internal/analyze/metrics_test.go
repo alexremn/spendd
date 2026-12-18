@@ -772,6 +772,12 @@ func TestRunCrossCheck(t *testing.T) {
 		s.Provider, s.RequestModel, s.ResponseModel = provider, request, response
 		return s
 	}
+	// gatewaySpan is svcB's span 3 under hop 2, naming no provider.
+	gatewaySpan := func(model string, in int64) source.Span {
+		s := of(span(3, 2, "chat", in, 0), svcB)
+		s.Provider, s.ResponseModel = "", model
+		return s
+	}
 	spansAnd := func(points ...source.Point) *source.Batch {
 		return withPoints(batch(span(1, 0, "chat", 1000, 100)), points...)
 	}
@@ -855,6 +861,63 @@ func TestRunCrossCheck(t *testing.T) {
 		{
 			name:  "models are compared case-insensitively",
 			batch: withPoints(batch(spanFor("openai", "GPT-X", "", 1000)), inModel(ignored(svcA, source.KindInput, 1000), "openai", "gpt-x")),
+		},
+		{
+			// OpenLLMetry 0.47.5 names it "Anthropic" on spans and "anthropic" on metrics.
+			name:  "providers are compared case-insensitively",
+			batch: withPoints(batch(spanFor("Anthropic", "", "m1", 1000)), inModel(ignored(svcA, source.KindInput, 1000), "anthropic", "m1")),
+		},
+		{
+			// LangChain's span and the SDK's span of one call, in separate traces.
+			name: "one response in two traces of a service is compared once",
+			batch: withPoints(batch(withResponse(span(1, 0, "chat", 1000, 100), "R"), inTrace(withResponse(span(2, 0, "chat", 1000, 100), "R"), 2)),
+				ignored(svcA, source.KindInput, 1000), ignored(svcA, source.KindOutput, 100)),
+		},
+		{
+			name:  "providers are compared case-insensitively the other way round",
+			batch: withPoints(batch(spanFor("anthropic", "", "m1", 1000)), inModel(ignored(svcA, source.KindInput, 1000), "Anthropic", "m1")),
+		},
+		{
+			// LangChain's copy lost the cache write; the SDK's has it. Either order.
+			name: "of one response's two spans the larger is compared",
+			batch: withPoints(batch(withResponse(span(1, 0, "chat", 1000, 100), "R"), inTrace(withResponse(withCacheRead(span(2, 0, "chat", 1000, 100), 800), "R"), 2)),
+				ignored(svcA, source.KindInput, 200), ignored(svcA, source.KindOutput, 100)),
+		},
+		{
+			name: "of one response's two spans the larger is compared, in reverse order",
+			batch: withPoints(batch(inTrace(withResponse(withCacheRead(span(2, 0, "chat", 1000, 100), 800), "R"), 2), withResponse(span(1, 0, "chat", 1000, 100), "R")),
+				ignored(svcA, source.KindInput, 200), ignored(svcA, source.KindOutput, 100)),
+		},
+		{
+			name: "spans without a response ID are not merged",
+			batch: withPoints(batch(span(1, 0, "chat", 1000, 100), inTrace(span(2, 0, "chat", 1000, 100), 2)),
+				ignored(svcA, source.KindInput, 1000), ignored(svcA, source.KindOutput, 100)),
+			numbers: []int64{2000, 200, 1000, 100},
+		},
+		{
+			// Spans whose input includes the cached tokens, metrics whose input leaves them out.
+			name:  "metric input without the cached tokens matches",
+			batch: withPoints(batch(withCacheRead(span(1, 0, "chat", 1000, 100), 800)), ignored(svcA, source.KindInput, 200), ignored(svcA, source.KindOutput, 100)),
+		},
+		{
+			// Anthropic's own convention: input leaves the cache reads out.
+			name:  "exclusive span input matches metrics with the cached tokens",
+			batch: withPoints(batch(withCacheRead(span(1, 0, "chat", 200, 100), 800)), ignored(svcA, source.KindInput, 1000), ignored(svcA, source.KindOutput, 100)),
+		},
+		{
+			// 10% of a 90%-cached service's calls traced: span input with cache equals the
+			// metrics' uncached input, but output still shows the gap.
+			name: "a sampled cache-heavy service still warns",
+			batch: withPoints(batch(withCacheRead(span(1, 0, "chat", 1000, 100), 900)),
+				ignored(svcA, source.KindInput, 1000), ignored(svcA, source.KindOutput, 1000)),
+			numbers:  []int64{1000, 100, 1000, 1000},
+			mentions: "900 cached",
+		},
+		{
+			// LiteLLM names no provider on its spans or its metrics.
+			name: "a gateway's metrics without a provider are traced by its spans of the model",
+			batch: withPoints(withHops(batch(spanFor("anthropic", "", "m1", 1000), gatewaySpan("m1", 1000)), hop(2, 1)),
+				inModel(ignored(svcB, source.KindInput, 1000), "", "m1")),
 		},
 		{
 			name:  "a span's request model also traces",

@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cache tokens under OpenLLMetry's older names, `gen_ai.usage.cache_read_input_tokens` and
   `gen_ai.usage.cache_creation_input_tokens` (still sent by 0.47.x), are read as cache reads and
   writes. They were priced as plain input.
+- The check of spans against a service's metrics no longer warns falsely when the two name the
+  provider in different case (OpenLLMetry 0.47.5: `Anthropic` and `anthropic`), when the
+  service reports one response on two spans (LangChain's and the SDK's), or when its metrics
+  leave cached tokens out of input while its spans include them.
 
 ## [0.1.6] - 2026-12-18
 

@@ -75,10 +75,8 @@ func selectSpans(b *source.Batch, c *Counting, warn *warnings) selection {
 		sel.usage = append(sel.usage, s)
 	}
 	above := usageAbove(b.Links, sel.usage)
-	// The own view stays as each service reported it: it is compared with the service's own
-	// metrics, which name the same provider. Everything else sees the filled-in providers.
-	sel.own = ownView(sel.usage, above)
 	sel.usage = withCallerProviders(sel.usage, above)
+	sel.own = ownView(sel.usage, above)
 	spans := sel.usage
 
 	around := make([]bool, len(spans)) // has a usage span beneath it
@@ -295,7 +293,8 @@ func cutCycles(spans []source.Span, above []int) {
 	}
 }
 
-// ownView returns the spans that have no usage span of their own service beneath them.
+// ownView returns the spans that have no usage span of their own service beneath them,
+// one per response the service reports.
 func ownView(spans []source.Span, above []int) []source.Span {
 	around := make([]bool, len(spans))
 	for i, s := range spans {
@@ -305,11 +304,32 @@ func ownView(spans []source.Span, above []int) []source.Span {
 			}
 		}
 	}
+	// One response reported twice by a service, such as by a framework and by the SDK in
+	// separate traces, is one call to its metrics: the copy with the most tokens is kept.
+	// The provider is not part of the key: the two instrumentations may name it differently.
+	type responseKey struct {
+		res source.Resource
+		id  string
+	}
 	var own []source.Span
+	at := map[responseKey]int{}
 	for i, s := range spans {
-		if !around[i] {
-			own = append(own, s)
+		if around[i] {
+			continue
 		}
+		if s.ResponseID == "" {
+			own = append(own, s)
+			continue
+		}
+		k := responseKey{s.Resource, s.ResponseID}
+		if j, seen := at[k]; seen {
+			if compareCopies(s, own[j]) > 0 {
+				own[j] = s
+			}
+			continue
+		}
+		at[k] = len(own)
+		own = append(own, s)
 	}
 	return own
 }
