@@ -1,8 +1,9 @@
 # Validation lab — plan
 
-Status: **built, not yet run**. Nothing here has called a paid API. Versions and library behaviour
-were checked against PyPI, registries and source on 2026-11-14; anything marked *unverified* is
-read from source but not yet run, and the preflight run settles it for a few cents.
+Status: **running**. Preflight and the first two of three days are done, and Anthropic's bill
+matches the ledger for both. Versions and library behaviour were checked against PyPI, registries
+and source on 2026-11-14; anything marked *unverified* was read from source and has not been
+confirmed here yet.
 
 ## What a run costs and touches
 
