@@ -11,10 +11,14 @@ AI spend attribution from the telemetry you already emit.
 spent what on LLM tokens — and how much of the provider invoice is unattributed?**
 No proxy in the request path, no SDK, no server, no database.
 
-> **Status: early (0.x).** Tested on synthetic fixtures, fuzzed and reviewed, but not yet
-> checked against a real provider bill or production telemetry: the [validation lab](lab/PLAN.md)
-> that will do that is built and has not run. Treat totals as estimates until you have compared
-> them with your own bill, which is what `spendd reconcile` is for. Where this sits next to
+> **Status: early (0.x).** Tested on synthetic fixtures, fuzzed and reviewed, and checked against
+> two real bills. OpenRouter: `spendd reconcile` matched every row, and every call's price matched
+> OpenRouter's own charge. Anthropic: in the [validation lab](lab/PLAN.md), six services sent
+> synthetic traffic, and the bill matched our own record of every call. Counting from spans,
+> `spendd` matched that record for the five services that exported all their spans. The sixth kept
+> only 10% of its traces, so its cost came out far too low; `spendd` warned about it. Not yet run
+> on production telemetry. Treat totals as estimates until you have compared them with your own
+> bill, which is what `spendd reconcile` is for. Where this sits next to
 > LiteLLM, Langfuse, OpenLIT, OpenCost, Vantage and CloudZero:
 > [docs/design/landscape.md](docs/design/landscape.md); what comes next:
 > [docs/design/spike-result.md](docs/design/spike-result.md).
