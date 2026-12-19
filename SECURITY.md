@@ -17,8 +17,8 @@ Do **not** open a public issue for a vulnerability.
 
 Say which version, command and source you used, what an attacker controls (a span or metric
 attribute, an OTLP request, `teams.yaml`, a price table, a billing export), and what they gain.
-A reproduction helps most. You will get an answer within a week; a fix and an advisory follow
-once the problem is confirmed.
+A reproduction helps most. You will get an answer as early as possible, within a week at the
+latest; a fix and an advisory follow once the problem is confirmed.
 
 ## Scope
 
