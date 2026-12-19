@@ -175,10 +175,10 @@ LAB_CHECK_SH = $(LAB_COMPOSE) --profile tools build -q tools && \
 		echo "lab-check failed: wrote $(LAB_CHECK_FAILED); lab-preflight and lab-run refuse to start until it is deleted"; \
 		exit $$s; }
 
-.PHONY: lab-build lab-test lab-selftest lab-preflight lab-run lab-check lab-bill lab-down
+.PHONY: lab-build lab-test lab-selftest lab-preflight lab-run lab-check lab-bill lab-reconcile lab-down
 
 # compose.yaml requires LAB_RUN, the capture directory; targets that capture nothing get a placeholder.
-lab-build lab-test lab-check lab-bill lab-down: export LAB_RUN = none
+lab-build lab-test lab-check lab-bill lab-reconcile lab-down: export LAB_RUN = none
 lab-selftest: export LAB_RUN = selftest
 lab-preflight: export LAB_RUN = preflight
 lab-run: export LAB_RUN = day$(DAY)
@@ -252,6 +252,28 @@ lab-check: ## free: canary and key scan over capture, ledger, logs and driver ou
 lab-bill: ## free: poll Anthropic's bill, compare it with the ledger, write bill/dayN.ok when it agrees
 	@test -f lab/.env || { echo "lab/.env is missing: copy lab/.env.example to lab/.env and fill it in"; exit 2; }; \
 	$(LAB_RUN_TOOL) -T tools python bill.py
+
+# spendd itself, built from this checkout, reads the capture of every run in the ledger; a missing
+# or empty file stops it. Each comparison gets its own directory, so an earlier one can't pass for it.
+LAB_SPENDD = docker run --rm --network none -v "$(CURDIR)/lab":/lab:ro spendd-lab-spendd
+lab-reconcile: ## free: spendd in each counting mode against the ledger and the saved bill
+	@test -s lab/.work/bill/analytics-cost.json || { echo "no saved bill: run make lab-bill first"; exit 2; }
+	$(MAKE) image IMAGE_TAGS=spendd-lab-spendd
+	$(LAB_COMPOSE) --profile tools build -q tools
+	@set -eu; runs=$$(jq -rs '[.[] | select(.type == "call").run] | unique | .[]' lab/.work/ledger.jsonl); files=; \
+	for f in $$(for r in $$runs; do echo $$r/traces.jsonl $$r/metrics.jsonl; done); do \
+		test -s lab/.work/capture/$$f || { echo "lab/.work/capture/$$f is missing or empty, but its run is in the ledger"; exit 2; }; \
+		files="$$files /lab/.work/capture/$$f"; \
+	done; \
+	test -n "$$files" || { echo "the ledger has no calls"; exit 2; }; echo "runs:" $$runs; \
+	dir=reconcile/$$(date -u +%Y-%m-%dT%H%M%SZ); mkdir -p lab/.work/reconcile; mkdir lab/.work/$$dir; \
+	for mode in spans metrics auto; do \
+		out=lab/.work/$$dir/$$mode; \
+		$(LAB_SPENDD) analyze --count-from $$mode --teams /lab/teams.yaml --format json $$files > $$out-analysis.json; \
+		$(LAB_SPENDD) reconcile --count-from $$mode --billing /lab/.work/bill/analytics-cost.json --format json $$files > $$out-bill.json; \
+	done; \
+	docker run --rm --network none -v "$(CURDIR)/lab/.work":/work spendd-lab-tools python reconcile.py /work/$$dir; \
+	echo "saved in lab/.work/$$dir"
 
 lab-down: ## stop and remove the lab stack
 	$(LAB_DOWN)

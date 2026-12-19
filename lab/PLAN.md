@@ -199,7 +199,7 @@ report as a cross-check.**
 | Freshness | stops at the last UTC midnight | typically 4 hours, up to 24; `data_refreshed_at` says how far |
 
 `list_amount` next to `amount` separates "telemetry disagrees with the price list" from "the
-account has a discount", which the legacy report cannot. So `spendd reconcile` gets a second
+account has a discount", which the legacy report cannot. So `spendd reconcile` has a second
 format, `anthropic-analytics-cost`; the existing adapter stays.
 
 `make lab-bill` saves, for the run dates (and refuses if more than one workspace has spend on them): `analytics/cost` by model, day,
@@ -290,11 +290,11 @@ lab/
 | `make lab-run DAY=n` | yes | The day's traffic under the cap, then `lab-check`. |
 | `make lab-check` | no | Canary and key scan over capture, ledger, logs and output. |
 | `make lab-bill` | no | One poll of the three billing endpoints; once a day's bill is within 20% of the ledger, writes `bill/day{n}.ok`, which day n+1 needs. |
-| `make lab-reconcile` | no | spendd in three modes against ledger and bill; writes the aggregates. |
+| `make lab-reconcile` | no | spendd in three modes against the ledger (per service) and the saved bill (per model and day); saves each comparison in its own directory under `lab/.work/reconcile/`. |
 | `make lab-down` | no | Stop and remove the stack. |
 
-1. Preflight, fix wiring, day 1. Then build `lab-reconcile` and the
-   `anthropic-analytics-cost` format against the first real responses.
+1. Preflight, fix wiring, day 1. `lab-reconcile` and the `anthropic-analytics-cost` format were
+   built against the first real responses.
 2. Day 2 on a later UTC date, once `make lab-bill` has written `lab/.work/bill/day1.ok`; the
    driver refuses day 2 without it, and day 3 without `day2.ok`. The bill usually lands within 4 hours and can
    take 24, so day 2 may slip a day. Then day 3.
@@ -302,8 +302,8 @@ lab/
 4. Fixes with fixtures from the real capture, then `docs/VALIDATION.md` and the verdict in `docs/design/spike-result.md`.
 
 Built and passing without a key: `lab-build`, `lab-test`, `lab-selftest`, `lab-check`,
-`lab-preflight`, `lab-run` and `lab-bill` (these three refuse to start without `lab/.env`). Not
-built yet: `lab-reconcile`, the fixture sanitizer.
+`lab-preflight`, `lab-run` and `lab-bill` (these three refuse to start without `lab/.env`), and
+`lab-reconcile`, which needs a saved bill. Not built yet: the fixture sanitizer.
 
 ## Decisions worth revisiting
 

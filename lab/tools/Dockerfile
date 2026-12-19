@@ -3,6 +3,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY requirements.lock .
 RUN pip install --no-cache-dir --require-hashes --root-user-action=ignore --disable-pip-version-check -r requirements.lock
-COPY check_capture.py bill.py ./
+COPY check_capture.py bill.py reconcile.py ./
 COPY tests ./tests
 CMD ["python", "check_capture.py"]
