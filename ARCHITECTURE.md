@@ -313,15 +313,19 @@ Three different words, three different things:
 
 ## Reconciliation
 
-Input: an Anthropic cost report (`GET /v1/organizations/cost_report?group_by[]=description`, one or
-more pages concatenated) or a normalised CSV (`date,provider,model,cost_usd[,token_type]`).
+Input: an Anthropic cost report (`GET /v1/organizations/cost_report?group_by[]=description`), an
+Anthropic analytics cost response (`GET /v1/organizations/analytics/cost`, daily, grouped by model
+and cost type), each as one or more pages concatenated, or a normalised CSV
+(`date,provider,model,cost_usd[,token_type]`). Of the two JSON formats, only the analytics one has
+`data_refreshed_at`, which is how they are told apart.
 
 - Billing amounts are cents as decimal strings → USD exactly.
 - Only token costs with a model are joined; other cost types (web search, code execution, …) are
   reported as a separate "not token-attributable" line.
 - Scope: the provider-days the export covers. The cost report covers `anthropic` on every daily
   bucket, also empty ones; a CSV covers exactly the provider and date pairs that have a row (a
-  row with an empty model and cost 0 marks one as covered). A UTF-8 BOM is stripped before the
+  row with an empty model and cost 0 marks one as covered); an analytics response does not name its
+  range, so it covers `anthropic` on the days that have a row. A UTF-8 BOM is stripped before the
   format is detected. CSV rows identical to an earlier row are summed, with a warning. Telemetry outside the scope is
   totalled as "out of scope", not reconciled.
 - Join key: `(day UTC, provider, model)`, compared case-insensitively and otherwise exactly: a
@@ -341,6 +345,11 @@ more pages concatenated) or a normalised CSV (`date,provider,model,cost_usd[,tok
   separately and kept out of billed, attributed and both gap totals, so a refund cannot lower
   coverage; telemetry on a credit row is totalled as `credit_attributed_usd`, with a warning.
 - An export whose last page says `has_more: true` is reconciled as far as it goes, with a warning.
+- The analytics format is joined on `amount`, what is charged after discounts. When that differs
+  from `list_amount` for token costs, a warning gives both totals: attributed cost is at list price,
+  so a discount looks like over-attribution. A second warning says when the bill's data
+  (`data_refreshed_at`) runs to less than 24 hours after its last day: late calls may be missing. The same day and group twice is an error, like a repeated day in a cost
+  report.
 - Analysis warnings are carried into the report: a sampling mismatch or dropped spans are usually
   the explanation for a gap.
 

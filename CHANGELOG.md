@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `spendd reconcile` reads responses of Anthropic's Usage and Cost Analytics API
+  (`--billing-format anthropic-analytics-cost`, detected automatically). It has the current day as
+  well as ended ones, and `reconcile` warns when the account is charged something other than list
+  price or when the bill's last day may still be missing calls.
+
 ### Fixed
 
 - A gateway's record that names no provider takes the provider of the calling span around it.

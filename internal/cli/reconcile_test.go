@@ -11,6 +11,7 @@ import (
 
 const (
 	demoCostReport = "../../testdata/demo/anthropic_cost_report.json"
+	demoAnalytics  = "../../testdata/demo/anthropic_analytics_cost.json"
 	demoBillingCSV = "../../testdata/demo/billing.csv"
 )
 
@@ -22,7 +23,7 @@ func reconcileCLI(t *testing.T, args ...string) (code int, stdout, stderr string
 }
 
 func TestReconcileCommandTable(t *testing.T) {
-	for _, billing := range []string{demoCostReport, demoBillingCSV} {
+	for _, billing := range []string{demoCostReport, demoAnalytics, demoBillingCSV} {
 		t.Run(billing, func(t *testing.T) {
 			code, out, errOut := reconcileCLI(t, "--billing", billing, "--teams", demoTeamsFile, demoTracesFile)
 			if code != exitOK {
@@ -47,7 +48,7 @@ func TestReconcileCommandTable(t *testing.T) {
 }
 
 func TestReconcileCommandJSON(t *testing.T) {
-	for _, billing := range []string{demoCostReport, demoBillingCSV} {
+	for _, billing := range []string{demoCostReport, demoAnalytics, demoBillingCSV} {
 		code, out, errOut := reconcileCLI(t, "--billing", billing, "--format", "json", demoTracesFile)
 		if code != exitOK {
 			t.Fatalf("%s: exit %d, stderr: %s", billing, code, errOut)

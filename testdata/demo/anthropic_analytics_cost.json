@@ -1,0 +1,194 @@
+{
+  "data": [
+    {
+      "starting_at": "2026-11-10T00:00:00Z",
+      "ending_at": "2026-11-11T00:00:00Z",
+      "group": {
+        "product": null,
+        "model": "claude-sonnet-5-5",
+        "workspace_id": null,
+        "cost_type": "tokens",
+        "token_type": "uncached_input_tokens"
+      },
+      "cost": {
+        "currency": "USD",
+        "amount": "20.0",
+        "list_amount": "20.0",
+        "requests": null
+      }
+    },
+    {
+      "starting_at": "2026-11-10T00:00:00Z",
+      "ending_at": "2026-11-11T00:00:00Z",
+      "group": {
+        "product": null,
+        "model": "claude-sonnet-5-5",
+        "workspace_id": null,
+        "cost_type": "tokens",
+        "token_type": "cache_read_input_tokens"
+      },
+      "cost": {
+        "currency": "USD",
+        "amount": "0.8",
+        "list_amount": "0.8",
+        "requests": null
+      }
+    },
+    {
+      "starting_at": "2026-11-10T00:00:00Z",
+      "ending_at": "2026-11-11T00:00:00Z",
+      "group": {
+        "product": null,
+        "model": "claude-sonnet-5-5",
+        "workspace_id": null,
+        "cost_type": "tokens",
+        "token_type": "cache_creation.ephemeral_5m_input_tokens"
+      },
+      "cost": {
+        "currency": "USD",
+        "amount": "2.5",
+        "list_amount": "2.5",
+        "requests": null
+      }
+    },
+    {
+      "starting_at": "2026-11-10T00:00:00Z",
+      "ending_at": "2026-11-11T00:00:00Z",
+      "group": {
+        "product": null,
+        "model": "claude-sonnet-5-5",
+        "workspace_id": null,
+        "cost_type": "tokens",
+        "token_type": "output_tokens"
+      },
+      "cost": {
+        "currency": "USD",
+        "amount": "24.0",
+        "list_amount": "24.0",
+        "requests": null
+      }
+    },
+    {
+      "starting_at": "2026-11-10T00:00:00Z",
+      "ending_at": "2026-11-11T00:00:00Z",
+      "group": {
+        "product": null,
+        "model": "claude-haiku-5-5",
+        "workspace_id": null,
+        "cost_type": "tokens",
+        "token_type": "uncached_input_tokens"
+      },
+      "cost": {
+        "currency": "USD",
+        "amount": "6.0",
+        "list_amount": "6.0",
+        "requests": null
+      }
+    },
+    {
+      "starting_at": "2026-11-10T00:00:00Z",
+      "ending_at": "2026-11-11T00:00:00Z",
+      "group": {
+        "product": null,
+        "model": "claude-haiku-5-5",
+        "workspace_id": null,
+        "cost_type": "tokens",
+        "token_type": "cache_read_input_tokens"
+      },
+      "cost": {
+        "currency": "USD",
+        "amount": "0.15",
+        "list_amount": "0.15",
+        "requests": null
+      }
+    },
+    {
+      "starting_at": "2026-11-10T00:00:00Z",
+      "ending_at": "2026-11-11T00:00:00Z",
+      "group": {
+        "product": null,
+        "model": "claude-haiku-5-5",
+        "workspace_id": null,
+        "cost_type": "tokens",
+        "token_type": "output_tokens"
+      },
+      "cost": {
+        "currency": "USD",
+        "amount": "8.85",
+        "list_amount": "8.85",
+        "requests": null
+      }
+    },
+    {
+      "starting_at": "2026-11-10T00:00:00Z",
+      "ending_at": "2026-11-11T00:00:00Z",
+      "group": {
+        "product": null,
+        "model": "claude-opus-5-5",
+        "workspace_id": null,
+        "cost_type": "tokens",
+        "token_type": "uncached_input_tokens"
+      },
+      "cost": {
+        "currency": "USD",
+        "amount": "5.0",
+        "list_amount": "5.0",
+        "requests": null
+      }
+    },
+    {
+      "starting_at": "2026-11-10T00:00:00Z",
+      "ending_at": "2026-11-11T00:00:00Z",
+      "group": {
+        "product": null,
+        "model": "claude-opus-5-5",
+        "workspace_id": null,
+        "cost_type": "tokens",
+        "token_type": "output_tokens"
+      },
+      "cost": {
+        "currency": "USD",
+        "amount": "10.0",
+        "list_amount": "10.0",
+        "requests": null
+      }
+    },
+    {
+      "starting_at": "2026-11-10T00:00:00Z",
+      "ending_at": "2026-11-11T00:00:00Z",
+      "group": {
+        "product": null,
+        "model": "claude-sonnet-5-5",
+        "workspace_id": null,
+        "cost_type": "web_search",
+        "token_type": null
+      },
+      "cost": {
+        "currency": "USD",
+        "amount": "3.0",
+        "list_amount": "3.0",
+        "requests": null
+      }
+    },
+    {
+      "starting_at": "2026-11-10T00:00:00Z",
+      "ending_at": "2026-11-11T00:00:00Z",
+      "group": {
+        "product": null,
+        "model": "claude-sonnet-5-5",
+        "workspace_id": null,
+        "cost_type": "code_execution",
+        "token_type": null
+      },
+      "cost": {
+        "currency": "USD",
+        "amount": "0.000000",
+        "list_amount": "0.000000",
+        "requests": null
+      }
+    }
+  ],
+  "has_more": false,
+  "next_page": null,
+  "data_refreshed_at": "2026-11-12T04:00:00Z"
+}

@@ -116,7 +116,7 @@ Shared flags:
 | `--listen` / `--duration` | `127.0.0.1:4318` / `30s` | for `--source otlp-http` |
 
 `analyze`: `--format table|json|focus-csv`, `--group-by day,team,service,namespace,environment,provider,model,token_type`.
-`reconcile`: `--billing FILE`, `--billing-format auto|anthropic-cost-report|csv`, `--format table|json`.
+`reconcile`: `--billing FILE`, `--billing-format auto|anthropic-cost-report|anthropic-analytics-cost|csv`, `--format table|json`.
 
 Flags may come before or after FILE arguments; `--` ends the flags (`-` is stdin).
 
@@ -268,8 +268,9 @@ another provider and are unpriced until you add them with `--prices`.
 
 ## Reconciling against the bill
 
-Supported today: the **Anthropic cost report** — the best-documented provider export with a
-structured model field.
+Supported today: Anthropic's two cost APIs, told apart automatically. Both need an Admin API key.
+
+The **cost report** has whole UTC days that have ended:
 
 ```sh
 curl "https://api.anthropic.com/v1/organizations/cost_report?\
@@ -280,8 +281,24 @@ group_by[]=description&limit=31" \
 spendd reconcile --billing bill.json --teams teams.yaml genai.jsonl
 ```
 
-`group_by[]=description` is required: without it the report has no model. Concatenate pages into
-one file if `has_more` is true. Any other provider: reshape its export into
+`group_by[]=description` is required: without it the report has no model.
+
+The **Usage and Cost Analytics API** (beta) also has the current day, usually a few hours behind,
+and the list price next to the billed amount, so `spendd` can say when a gap is your discount:
+
+```sh
+curl "https://api.anthropic.com/v1/organizations/analytics/cost?\
+starting_at=2026-11-01T00:00:00Z&ending_at=2026-11-15T00:00:00Z&time_bucket_width=1d&\
+group_by[]=model&group_by[]=cost_type&group_by[]=token_type&limit=1000" \
+  -H "anthropic-version: 2023-06-01" -H "anthropic-beta: analytics-usage-cost-2026-08-24" \
+  -H "x-api-key: $ANTHROPIC_ADMIN_KEY" > bill.json
+```
+
+Daily buckets and grouping by `model` and `cost_type` are required. It covers only the days that
+have rows. A day's last calls can take up to 24 hours to appear; `reconcile` warns while the last
+day may still change.
+
+For both, concatenate pages into one file if `has_more` is true. Any other provider: reshape its export into
 `date,provider,model,cost_usd` and pass it as CSV. A CSV covers only the days that have rows; add a
 row with an empty model and cost 0 for a day that was billed nothing. A UTF-8 BOM is accepted.
 Rows identical to an earlier one are summed, with a warning: check that the export was not

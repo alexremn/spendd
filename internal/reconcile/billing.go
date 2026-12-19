@@ -23,6 +23,7 @@ import (
 const (
 	FormatAuto      = "auto"
 	FormatAnthropic = "anthropic-cost-report"
+	FormatAnalytics = "anthropic-analytics-cost"
 	FormatCSV       = "csv"
 )
 
@@ -61,8 +62,8 @@ type Export struct {
 	Warnings []string
 }
 
-// Parse reads a billing export. With FormatAuto a JSON object is read as an Anthropic cost
-// report and anything else as CSV.
+// Parse reads a billing export. With FormatAuto a JSON object is read as one of the two
+// Anthropic reports and anything else as CSV.
 func Parse(data []byte, format string) (*Export, error) {
 	// Excel and some editors write a UTF-8 byte order mark: it would hide a JSON object from
 	// detection and become part of the first CSV column name.
@@ -71,6 +72,9 @@ func Parse(data []byte, format string) (*Export, error) {
 		format = FormatCSV
 		if t := bytes.TrimLeft(data, " \t\r\n"); len(t) > 0 && t[0] == '{' {
 			format = FormatAnthropic
+			if isAnalytics(data) {
+				format = FormatAnalytics
+			}
 		}
 	}
 	var exp *Export
@@ -78,10 +82,12 @@ func Parse(data []byte, format string) (*Export, error) {
 	switch format {
 	case FormatAnthropic:
 		exp, err = parseCostReport(data)
+	case FormatAnalytics:
+		exp, err = parseAnalyticsCost(data)
 	case FormatCSV:
 		exp, err = parseCSV(data)
 	default:
-		return nil, fmt.Errorf("unknown billing format %s (want %s, %s or %s)", quote(format), FormatAuto, FormatAnthropic, FormatCSV)
+		return nil, fmt.Errorf("unknown billing format %s (want %s, %s, %s or %s)", quote(format), FormatAuto, FormatAnthropic, FormatAnalytics, FormatCSV)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", format, err)
@@ -116,40 +122,22 @@ func parseCostReport(data []byte) (*Export, error) {
 	exp := &Export{Format: FormatAnthropic, Providers: []string{anthropicProvider}}
 	seen := map[string]bool{}
 	grouped := false
-	dec := json.NewDecoder(bytes.NewReader(data))
-	for n := 1; ; n++ {
-		var p costReportPage
-		err := dec.Decode(&p)
-		if errors.Is(err, io.EOF) {
-			if n == 1 {
-				return nil, errors.New("empty file: no cost report pages")
-			}
-			break
-		}
-		var typeErr *json.UnmarshalTypeError
-		if errors.As(err, &typeErr) {
-			// The decoder's own message names Go types.
-			return nil, fmt.Errorf("page %d: %s has the wrong JSON type", n, cmp.Or(typeErr.Field, "the page"))
-		}
-		var syntaxErr *json.SyntaxError
-		if errors.As(err, &syntaxErr) {
-			// The decoder's own message quotes the offending character.
-			return nil, fmt.Errorf("page %d: invalid JSON at byte %d", n, syntaxErr.Offset)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("page %d: %w", n, err)
-		}
+	err := decodePages(data, func(p costReportPage) error {
 		if p.Data == nil {
-			return nil, fmt.Errorf("page %d: no \"data\" array; not a cost report response", n)
+			return errors.New("no \"data\" array; not a cost report response")
 		}
 		for _, b := range *p.Data {
 			g, err := exp.addBucket(b, seen)
 			if err != nil {
-				return nil, fmt.Errorf("page %d: %w", n, err)
+				return err
 			}
 			grouped = grouped || g
 		}
 		exp.Incomplete = p.HasMore
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	if len(exp.Lines) > 0 && !grouped {
 		return nil, errors.New("no result has a cost_type: re-export with group_by[]=description, without it costs cannot be matched by model")
@@ -161,9 +149,40 @@ func parseCostReport(data []byte) (*Export, error) {
 	return exp, nil
 }
 
+// decodePages passes each of the concatenated JSON pages in data to add.
+func decodePages[T any](data []byte, add func(T) error) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	for n := 1; ; n++ {
+		var p T
+		err := dec.Decode(&p)
+		if errors.Is(err, io.EOF) {
+			if n == 1 {
+				return errors.New("empty file: no report pages")
+			}
+			return nil
+		}
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) {
+			// The decoder's own message names Go types.
+			return fmt.Errorf("page %d: %s has the wrong JSON type", n, cmp.Or(typeErr.Field, "the page"))
+		}
+		var syntaxErr *json.SyntaxError
+		if errors.As(err, &syntaxErr) {
+			// The decoder's own message quotes the offending character.
+			return fmt.Errorf("page %d: invalid JSON at byte %d", n, syntaxErr.Offset)
+		}
+		if err == nil {
+			err = add(p)
+		}
+		if err != nil {
+			return fmt.Errorf("page %d: %w", n, err)
+		}
+	}
+}
+
 // addBucket adds one daily bucket and reports whether any of its results carries a cost type.
 func (e *Export) addBucket(b costBucket, seen map[string]bool) (grouped bool, err error) {
-	day, err := bucketDay(b)
+	day, err := bucketDay(b.StartingAt, b.EndingAt)
 	if err != nil {
 		return false, err
 	}
@@ -185,19 +204,19 @@ func (e *Export) addBucket(b costBucket, seen map[string]bool) (grouped bool, er
 
 // bucketDay returns the UTC day a bucket covers. Anything but exactly one UTC day cannot be
 // joined with telemetry days.
-func bucketDay(b costBucket) (string, error) {
-	start, err := time.Parse(time.RFC3339, b.StartingAt)
+func bucketDay(startingAt, endingAt string) (string, error) {
+	start, err := time.Parse(time.RFC3339, startingAt)
 	if err != nil {
-		return "", fmt.Errorf("bucket starting_at %s is not an RFC 3339 time", quote(b.StartingAt))
+		return "", fmt.Errorf("bucket starting_at %s is not an RFC 3339 time", quote(startingAt))
 	}
-	end, err := time.Parse(time.RFC3339, b.EndingAt)
+	end, err := time.Parse(time.RFC3339, endingAt)
 	if err != nil {
-		return "", fmt.Errorf("bucket ending_at %s is not an RFC 3339 time", quote(b.EndingAt))
+		return "", fmt.Errorf("bucket ending_at %s is not an RFC 3339 time", quote(endingAt))
 	}
 	start = start.UTC()
 	midnight := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.UTC)
 	if !start.Equal(midnight) || end.Sub(start) != 24*time.Hour {
-		return "", fmt.Errorf("bucket %s .. %s is not one UTC day; want daily buckets", quote(b.StartingAt), quote(b.EndingAt))
+		return "", fmt.Errorf("bucket %s .. %s is not one UTC day; want daily buckets", quote(startingAt), quote(endingAt))
 	}
 	return start.Format(time.DateOnly), nil
 }
