@@ -1,7 +1,9 @@
 # Validation lab — plan
 
-Status: **running**. Preflight and the first two of three days are done, and Anthropic's bill
-matches the ledger for both. Versions and library behaviour were checked against PyPI, registries
+Status: **done**. Preflight and all three days are done, and Anthropic's bill matches the ledger
+for each day and model. Counting from spans, spendd matches the bill for Sonnet on every day and is
+about 27% low for Haiku, all of it from the one service that keeps 10% of its traces, which spendd
+warns about. Versions and library behaviour were checked against PyPI, registries
 and source on 2026-11-14; anything marked *unverified* was read from source and has not been
 confirmed here yet.
 
