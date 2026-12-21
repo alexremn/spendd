@@ -103,8 +103,9 @@ counting, reconciliation, and a CI gate — in something that runs without a ser
 
 ## Known limits of the spike
 
-- Verified against specifications and documentation, never against a real provider export or a
-  production trace.
+- Checked against two real bills: OpenRouter's, and Anthropic's for three days of lab traffic from
+  six instrumented services ([VALIDATION.md](../VALIDATION.md)), where span-derived cost met the go
+  criterion. Not yet run on a production trace.
 - The embedded price table was read from vendor pricing pages (last on 2026-12-06) and has no
   history. Since 2026-12-09 a weekly `make prices-check` compares it with LiteLLM's price list;
   it reports disagreements and does not edit the table.
