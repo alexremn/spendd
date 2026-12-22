@@ -364,12 +364,17 @@ func TestReceiveBoundsBodiesReadAtOnce(t *testing.T) {
 			}
 		})
 	}
-	time.Sleep(100 * time.Millisecond) // let the stalled requests reach the handler
-
-	short := &http.Client{Timeout: 300 * time.Millisecond}
-	if resp, err := short.Post(c.url+pathTraces, ctProto, bytes.NewReader(tracesProto(t))); err == nil {
+	// Requests are answered until all the stalled ones have reached the handler, then none is.
+	short := &http.Client{Timeout: 2 * time.Second} // long enough that a busy machine does not look blocked
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		resp, err := short.Post(c.url+pathTraces, ctProto, bytes.NewReader(tracesProto(t)))
+		if err != nil {
+			break
+		}
 		resp.Body.Close()
-		t.Fatalf("a body was read while %d others were being read: status %d", maxBodyReads, resp.StatusCode)
+		if time.Now().After(deadline) {
+			t.Fatalf("a body was read while %d others were being read: status %d", maxBodyReads, resp.StatusCode)
+		}
 	}
 	writers[0].Close() // one stalled sender finishes its (empty) body
 
