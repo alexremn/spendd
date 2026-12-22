@@ -6,19 +6,22 @@
 #
 # Known simplifications — each one shows up as a difference in `spendd reconcile`:
 #   - cache_write is the shortest cache TTL: Anthropic's 5-minute tier and OpenAI's 30-minute
-#     tier; telemetry does not say which TTL was used.
-#   - gpt-6-sol and the gpt-5.6 models have a cache-write price that was not captured, so
-#     cache_write is left out: their cache-write tokens are reported unpriced, never as zero.
-#   - long-context surcharges (OpenAI > 272K; Claude Haiku 5.5 > 100K tokens, which costs 5×)
-#     are not modelled; the short-context price is used.
+#     tier. Anthropic's 1-hour writes are priced at cache_write_1h only where telemetry counts
+#     them apart (the Anthropic SDK's own tracing and OpenRouter do).
+#   - long-context surcharges (OpenAI > 272K tokens; Claude Haiku 5.5 > 100K, which costs 5×)
+#     are not modelled; the short-context price is used. long_context_over is the prompt size
+#     above which it is too low: spendd warns about such calls when it counts from spans.
 #   - batch, flex, fast and priority tiers and data-residency uplifts are not modelled.
 #   - reasoning is omitted on purpose: it is billed at the output rate.
 #   - entries without effective_from apply to all dates; price history before verified_on
 #     is not tracked. Add dated entries when a price changes.
 #
+# gpt-5, gpt-5-mini, gpt-5-nano and o3 were no longer on OpenAI's page on the verified_on date;
+# their rates agree with LiteLLM's price list (make prices-check).
+#
 # A model that is not listed is reported as "unpriced", never as zero.
-version: "2026-12-18"
-verified_on: "2026-12-06"
+version: "2026-12-22"
+verified_on: "2026-12-22"
 currency: USD
 unit: per_1m_tokens
 models:
@@ -29,11 +32,13 @@ models:
   - {provider: anthropic, model: claude-mythos-5-2, input: 8, output: 40, cache_read: 0.20, cache_write: 10, cache_write_1h: 16, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
   - {provider: anthropic, model: claude-mythos-5-1, input: 10, output: 50, cache_read: 0.25, cache_write: 12.50, cache_write_1h: 20, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
   - {provider: anthropic, model: claude-mythos-5, input: 10, output: 50, cache_read: 1, cache_write: 12.50, cache_write_1h: 20, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
+  - {provider: anthropic, model: claude-opus-5-6, input: 4, output: 20, cache_read: 0.20, cache_write: 5, cache_write_1h: 8, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
   - {provider: anthropic, model: claude-opus-5-5, input: 4, output: 20, cache_read: 0.20, cache_write: 5, cache_write_1h: 8, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
   - {provider: anthropic, model: claude-opus-5, input: 5, output: 25, cache_read: 0.50, cache_write: 6.25, cache_write_1h: 10, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
+  - {provider: anthropic, model: claude-sonnet-5-6, input: 2, output: 10, cache_read: 0.10, cache_write: 2.50, cache_write_1h: 4, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
   - {provider: anthropic, model: claude-sonnet-5-5, input: 2, output: 10, cache_read: 0.10, cache_write: 2.50, cache_write_1h: 4, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
   - {provider: anthropic, model: claude-sonnet-5, input: 2, output: 10, cache_read: 0.20, cache_write: 2.50, cache_write_1h: 4, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
-  - {provider: anthropic, model: claude-haiku-5-5, input: 0.10, output: 0.50, cache_read: 0.01, cache_write: 0.125, cache_write_1h: 0.2, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
+  - {provider: anthropic, model: claude-haiku-5-5, input: 0.10, output: 0.50, cache_read: 0.01, cache_write: 0.125, cache_write_1h: 0.2, long_context_over: 100000, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
   - {provider: anthropic, model: claude-opus-4-8, input: 5, output: 25, cache_read: 0.50, cache_write: 6.25, cache_write_1h: 10, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
   - {provider: anthropic, model: claude-opus-4-7, input: 5, output: 25, cache_read: 0.50, cache_write: 6.25, cache_write_1h: 10, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
   - {provider: anthropic, model: claude-opus-4-6, input: 5, output: 25, cache_read: 0.50, cache_write: 6.25, cache_write_1h: 10, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
@@ -46,18 +51,19 @@ models:
   - {provider: anthropic, model: claude-haiku-4-5, input: 1, output: 5, cache_read: 0.10, cache_write: 1.25, cache_write_1h: 2, source: "https://platform.claude.com/docs/en/about-claude/pricing"}
 
   # OpenAI — https://developers.openai.com/api/docs/pricing (Standard, short context)
-  - {provider: openai, model: gpt-6.2-astra, input: 8, output: 40, cache_read: 0.40, cache_write: 10, source: "https://developers.openai.com/api/docs/pricing"}
-  - {provider: openai, model: gpt-6.2-sol, input: 2, output: 10, cache_read: 0.10, cache_write: 2.50, source: "https://developers.openai.com/api/docs/pricing"}
-  - {provider: openai, model: gpt-6-astra, input: 10, output: 50, cache_read: 1, cache_write: 12.50, source: "https://developers.openai.com/api/docs/pricing"}
-  - {provider: openai, model: gpt-6.1-sol, input: 2, output: 10, cache_read: 0.10, cache_write: 2.50, source: "https://developers.openai.com/api/docs/pricing"}
-  - {provider: openai, model: gpt-6.1-terra, input: 1, output: 5, cache_read: 0.05, cache_write: 1.25, source: "https://developers.openai.com/api/docs/pricing"}
-  - {provider: openai, model: gpt-6-sol, input: 2, output: 10, cache_read: 0.20, source: "https://developers.openai.com/api/docs/pricing"}
-  - {provider: openai, model: gpt-6-luna, input: 0.10, output: 0.50, cache_read: 0.01, cache_write: 0.125, source: "https://developers.openai.com/api/docs/pricing"}
-  - {provider: openai, model: gpt-5.6-sol, input: 5, output: 30, cache_read: 0.50, source: "https://developers.openai.com/api/docs/pricing"}
-  - {provider: openai, model: gpt-5.6-terra, input: 2, output: 12, cache_read: 0.20, source: "https://developers.openai.com/api/docs/pricing"}
-  - {provider: openai, model: gpt-5.6-luna, input: 0.20, output: 1.20, cache_read: 0.02, source: "https://developers.openai.com/api/docs/pricing"}
-  - {provider: openai, model: gpt-5.5, input: 5, output: 30, cache_read: 0.50, source: "https://developers.openai.com/api/docs/pricing"}
-  - {provider: openai, model: gpt-5.4, input: 2.50, output: 15, cache_read: 0.25, source: "https://developers.openai.com/api/docs/pricing"}
+  - {provider: openai, model: gpt-6.3-astra, input: 8, output: 40, cache_read: 0.40, cache_write: 10, long_context_over: 272000, source: "https://developers.openai.com/api/docs/pricing"}
+  - {provider: openai, model: gpt-6.2-astra, input: 8, output: 40, cache_read: 0.40, cache_write: 10, long_context_over: 272000, source: "https://developers.openai.com/api/docs/pricing"}
+  - {provider: openai, model: gpt-6.2-sol, input: 2, output: 10, cache_read: 0.10, cache_write: 2.50, long_context_over: 272000, source: "https://developers.openai.com/api/docs/pricing"}
+  - {provider: openai, model: gpt-6-astra, input: 10, output: 50, cache_read: 1, cache_write: 12.50, long_context_over: 272000, source: "https://developers.openai.com/api/docs/pricing"}
+  - {provider: openai, model: gpt-6.1-sol, input: 2, output: 10, cache_read: 0.10, cache_write: 2.50, long_context_over: 272000, source: "https://developers.openai.com/api/docs/pricing"}
+  - {provider: openai, model: gpt-6.1-terra, input: 1, output: 5, cache_read: 0.05, cache_write: 1.25, long_context_over: 272000, source: "https://developers.openai.com/api/docs/pricing"}
+  - {provider: openai, model: gpt-6-sol, input: 2, output: 10, cache_read: 0.20, cache_write: 2.50, long_context_over: 272000, source: "https://developers.openai.com/api/docs/pricing"}
+  - {provider: openai, model: gpt-6-luna, input: 0.10, output: 0.50, cache_read: 0.01, cache_write: 0.125, long_context_over: 272000, source: "https://developers.openai.com/api/docs/pricing"}
+  - {provider: openai, model: gpt-5.6-sol, input: 5, output: 30, cache_read: 0.50, cache_write: 6.25, long_context_over: 272000, source: "https://developers.openai.com/api/docs/pricing"}
+  - {provider: openai, model: gpt-5.6-terra, input: 2, output: 12, cache_read: 0.20, cache_write: 2.50, long_context_over: 272000, source: "https://developers.openai.com/api/docs/pricing"}
+  - {provider: openai, model: gpt-5.6-luna, input: 0.20, output: 1.20, cache_read: 0.02, cache_write: 0.25, long_context_over: 272000, source: "https://developers.openai.com/api/docs/pricing"}
+  - {provider: openai, model: gpt-5.5, input: 5, output: 30, cache_read: 0.50, long_context_over: 272000, source: "https://developers.openai.com/api/docs/pricing"}
+  - {provider: openai, model: gpt-5.4, input: 2.50, output: 15, cache_read: 0.25, long_context_over: 272000, source: "https://developers.openai.com/api/docs/pricing"}
   - {provider: openai, model: gpt-5.4-mini, input: 0.75, output: 4.50, cache_read: 0.075, source: "https://developers.openai.com/api/docs/pricing"}
   - {provider: openai, model: gpt-5.4-nano, input: 0.20, output: 1.25, cache_read: 0.02, source: "https://developers.openai.com/api/docs/pricing"}
   - {provider: openai, model: gpt-5.2, input: 1.75, output: 14, cache_read: 0.175, source: "https://developers.openai.com/api/docs/pricing"}

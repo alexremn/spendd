@@ -399,6 +399,26 @@ func crossCheck(own []source.Span, points []source.Point, covered func(source.Re
 	}
 }
 
+// warnOnlyMetrics names the deployments that --count-from spans leaves out altogether: they
+// report tokens in metrics and none on spans.
+func warnOnlyMetrics(points []source.Point, covered func(source.Resource) bool, warn *warnings) {
+	left, err := metricUsage(points, covered, &Counting{}, newWarnings(), &Result{})
+	if err != nil {
+		warn.add(fmt.Sprintf("services with only metrics could not be totalled: %v", err))
+		return
+	}
+	tokens := map[source.Resource]float64{}
+	for _, r := range left {
+		tokens[r.res] += float64(r.tokens.Input) + float64(r.tokens.Output)
+	}
+	for res, n := range tokens {
+		if n > 0 {
+			warn.add(fmt.Sprintf("service %q (%s): its metrics report %.0f tokens and none of its spans do, so --count-from spans leaves them out; unless another service's spans describe the same calls, count them with --count-from auto",
+				orUnknown(res.ServiceName), describe(res), n))
+		}
+	}
+}
+
 // differs reports whether a span total and a metric total disagree. A kind the metrics
 // do not report is not compared.
 func differs(spans, metrics float64) bool {

@@ -96,7 +96,7 @@ every JSON output and in `spendd version`. Upstream has not tagged a release yet
 | output tokens (incl. reasoning) | `gen_ai.usage.output_tokens` | `gen_ai.usage.completion_tokens` |
 | cache read | `gen_ai.usage.cache_read.input_tokens` | `gen_ai.usage.cache_read_input_tokens` (OpenLLMetry) |
 | cache write | `gen_ai.usage.cache_write.input_tokens` | `gen_ai.usage.cache_creation.input_tokens`, `gen_ai.usage.cache_creation_input_tokens` (OpenLLMetry) |
-| of which 1-hour cache writes | `gen_ai.usage.input_tokens.cache_write_1h` (OpenRouter's; semconv has none) | — |
+| of which 1-hour cache writes | `gen_ai.usage.input_tokens.cache_write_1h` (OpenRouter's), `anthropic.usage.cache_creation.ephemeral_1h_input_tokens` (the Anthropic SDK's); semconv has none | — |
 | reasoning | `gen_ai.usage.reasoning.output_tokens` | — |
 | environment (resource) | `deployment.environment.name` | `deployment.environment` |
 
@@ -137,7 +137,13 @@ separately — *which span is the record* and *who is charged*:
    priced. An agent or tool span with nothing beneath it *is* counted: it is the only record.
    When the innermost span names no provider (LiteLLM sends an empty `gen_ai.system`), it takes
    the provider of the nearest usage span around it that names one, never across an agent's
-   span, which sums several calls.
+   span, which sums several calls, or else that of another span with the same response ID. Cache
+   counts it lacks, or sends as 0 (LiteLLM's default integration has them only inside a text
+   attribute that spendd does not read), are taken from a span around it that wraps this one call, or from a duplicate response (rule 6),
+   when the input it reports is the other span's with the cached tokens in it. A gateway without
+   an instrumented caller has nothing to take them from: its cached tokens are priced as plain
+   input, which only the cost check can show, where the gateway reports its own cost. (LiteLLM
+   alone names no provider either, so its calls are unpriced, with a warning.)
 5. **The outermost service is charged.** The counted record is attributed to the service of the
    outermost usage span above it. When an application calls an instrumented gateway, the row
    carries the gateway's provider and model and the application's service and team: the caller
@@ -158,6 +164,9 @@ What these rules cannot know, and say instead:
   tool). A warning gives the size of the gap; only the inner calls are counted. Totals are
   compared in full, so a spec-following caller above a gateway that reports cache tokens
   separately is not mistaken for a gap;
+- an outer span reports more cached tokens than the calls counted beneath it, while the totals
+  agree → the calls' own spans do not say which tokens were cached, and those are priced as plain
+  input. A warning gives the size;
 - lost trace context without response IDs: two spans for one call in different traces are both
   counted.
 
@@ -202,8 +211,8 @@ deployment can be mistaken for a labelled one, so every match that rests on a mi
 is reported. A service whose only usage spans are `fetch_response` does not count as reporting
 usage on spans.
 
-**Cross-check.** Spans are often sampled; metrics are not. In `auto` mode the metrics of a
-span-counted service are not counted, but they are compared with that service's own spans:
+**Cross-check.** Spans are often sampled; metrics are not. In `auto` and `spans` mode the metrics of
+a span-counted service are not counted, but they are compared with that service's own spans:
 
 - input or output totals differ by more than 5% → a warning with both numbers. Metrics may
   leave cached tokens out of input, or reasoning out of output, where the spans of the same
@@ -217,7 +226,10 @@ A service is compared through its own innermost spans, so a gateway whose calls 
 its callers is still checked against its own metrics. A response the service reports on two
 spans (a framework's and the SDK's, even in separate traces) is compared once.
 
-Both suggest `--count-from metrics`. The tool does not switch by itself: it cannot tell sampled
+With `spans` forced, a deployment that reports tokens only in metrics is left
+out, and a warning names it.
+
+The first two suggest `--count-from metrics`. The tool does not switch by itself: it cannot tell sampled
 spans from double-emitted metrics.
 
 **Billable token types.** Per the spec, input includes cached tokens and output includes reasoning,
@@ -262,16 +274,22 @@ YAML aliases and a second YAML document are refused.
 - A token type without a rate is **unpriced**, except `reasoning`, which falls back to `output`
   (providers bill reasoning as output).
 - Unknown model or missing rate → loud warning, row has `cost_usd: null` and `unpriced: true`. Never zero.
-- Cost check: a counted span that reports its own cost (`gen_ai.usage.total_cost`, which OpenRouter
-  Broadcast sends) is priced on its own, with the same token split and entry as the totals, and
-  compared with that cost. More than 0.1% off is a difference, warned per provider and model. The
+- Cost check: a counted span that reports its own cost (`gen_ai.usage.total_cost`, OpenRouter
+  Broadcast's charge, or `gen_ai.cost.input_cost` plus `gen_ai.cost.output_cost`, LiteLLM's price
+  of the tokens) is priced on its own, with the same token split and entry as the totals, and
+  compared with that cost. More than 0.1% off is a difference, warned per provider and model.
+  LiteLLM's price is before its discounts, so negotiated rates in `--prices` differ from it. The
   check tests the price table; it never changes the totals.
 - Money is `math/big.Rat`: `tokens × USD-per-1M ÷ 1e6`, exact, order-independent, rendered as an
   exact decimal string at whatever precision it needs; a fraction that does not terminate (a
   unit price, a ratio) is rounded to 18 places.
 
-Known simplifications (in `prices.yaml` header): cache writes are priced at the shortest TTL,
-long-context tiers and batch/priority tiers are not modelled. Reconciliation is what exposes them.
+Known simplifications (in `prices.yaml` header): cache writes are priced at the shortest TTL unless
+telemetry counts the 1-hour ones apart; long-context tiers and batch/priority tiers are not
+modelled. Reconciliation is what exposes them.
+For long prompts there is also a warning: an entry's `long_context_over` is the prompt size above
+which its rates are too low, checked for each call counted from spans. An agent's span is not
+checked: its tokens may be the sum of several calls.
 
 ## Attribution
 

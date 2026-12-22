@@ -77,8 +77,8 @@ func TestEmbeddedTableRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tbl.Version != "2026-12-18" || tbl.VerifiedOn != "2026-12-06" {
-		t.Errorf("version %q verified on %q, want 2026-12-18 verified on 2026-12-06", tbl.Version, tbl.VerifiedOn)
+	if tbl.Version != "2026-12-22" || tbl.VerifiedOn != "2026-12-22" {
+		t.Errorf("version %q verified on %q, want 2026-12-22 verified on 2026-12-22", tbl.Version, tbl.VerifiedOn)
 	}
 	for _, tt := range []struct {
 		provider, model                      string
@@ -88,14 +88,17 @@ func TestEmbeddedTableRows(t *testing.T) {
 		{"anthropic", "claude-fable-5", "10", "50", "1", "12.5"}, // cache hits are 0.1x here, 0.025x only from 5.1
 		{"anthropic", "claude-mythos-5", "10", "50", "1", "12.5"},
 		{"anthropic", "claude-mythos-5-2", "8", "40", "0.2", "10"},
+		{"anthropic", "claude-opus-5-6", "4", "20", "0.2", "5"},
+		{"anthropic", "claude-sonnet-5-6", "2", "10", "0.1", "2.5"},
 		{"anthropic", "claude-opus-5", "5", "25", "0.5", "6.25"},
 		{"anthropic", "claude-opus-4", "15", "75", "1.5", "18.75"},
 		{"anthropic", "claude-sonnet-5", "2", "10", "0.2", "2.5"},
 		{"anthropic", "claude-sonnet-4", "3", "15", "0.3", "3.75"},
 		{"openai", "gpt-6.2-astra", "8", "40", "0.4", "10"},
 		{"openai", "gpt-6.2-sol", "2", "10", "0.1", "2.5"},
-		{"openai", "gpt-6-sol", "2", "10", "0.2", "-"},
-		{"openai", "gpt-5.6-luna", "0.2", "1.2", "0.02", "-"},
+		{"openai", "gpt-6.3-astra", "8", "40", "0.4", "10"},
+		{"openai", "gpt-6-sol", "2", "10", "0.2", "2.5"},
+		{"openai", "gpt-5.6-luna", "0.2", "1.2", "0.02", "0.25"},
 		{"openai", "gpt-5.2", "1.75", "14", "0.175", "-"},
 	} {
 		e, ok := tbl.Lookup(tt.provider, tt.model, date("2026-12-06"))
@@ -378,5 +381,25 @@ func TestMergeUndatedEntryReplacesAllEntriesOfItsModel(t *testing.T) {
 		if r, _ := e.Rate(Input); Decimal(r) != tt.want {
 			t.Errorf("%s on %s = %s, want %s", tt.model, tt.day, Decimal(r), tt.want)
 		}
+	}
+}
+
+func TestLongContextOver(t *testing.T) {
+	tbl, err := Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for model, want := range map[[2]string]int64{
+		{"anthropic", "claude-haiku-5-5"}: 100_000, {"anthropic", "claude-sonnet-5-5"}: 0,
+		{"openai", "gpt-5.4"}: 272_000, {"openai", "gpt-5.4-mini"}: 0,
+	} {
+		e, ok := tbl.Lookup(model[0], model[1], time.Now())
+		if !ok || e.LongContextOver != want {
+			t.Errorf("%v: found %t, long context over %d, want %d", model, ok, e.LongContextOver, want)
+		}
+	}
+	doc := "version: v\ncurrency: USD\nunit: per_1m_tokens\nmodels:\n  - {provider: p, model: m, input: 1, long_context_over: -1}\n"
+	if _, err := Parse([]byte(doc)); err == nil {
+		t.Error("a negative long_context_over was accepted")
 	}
 }

@@ -9,7 +9,7 @@ import (
 )
 
 // CostCheck compares spendd's price of each counted call with the cost the call's span
-// reported (gen_ai.usage.total_cost, which OpenRouter Broadcast sends). Calls that report
+// reported: OpenRouter Broadcast sends its charge, LiteLLM its own price. Calls that report
 // no cost are not part of it.
 type CostCheck struct {
 	Calls    int      // calls that reported a cost and were priced in full
@@ -63,12 +63,38 @@ func checkCosts(recs []record, found map[conventionKey]convention, prices *prici
 	}
 	for name, g := range groups {
 		if g.differ > 0 {
-			warn.add(fmt.Sprintf("COST CHECK %s: %d of %d calls differ by more than %s%% from the cost their spans reported (reported $%s, priced $%s); check its price entry",
+			warn.add(fmt.Sprintf("COST CHECK %s: %d of %d calls differ by more than %s%% from the cost their spans reported (reported $%s, priced $%s); check its price entry, and whether the spans leave out cached tokens",
 				name, g.differ, g.calls, new(big.Rat).Mul(costTolerance, big.NewRat(100, 1)).FloatString(1),
 				g.reported.FloatString(6), g.priced.FloatString(6)))
 		}
 	}
 	return cc
+}
+
+// warnLongPrompts names the models with calls whose prompt, cached tokens included, is over
+// the size up to which the table's rates hold. Metrics and agents' spans are not checked:
+// they sum up calls.
+func warnLongPrompts(recs []record, found map[conventionKey]convention, prices *pricing.Table, warn *warnings) {
+	type model struct {
+		ref  string
+		over int64
+	}
+	calls := map[model]int{}
+	for _, r := range recs {
+		d, _ := time.Parse(time.DateOnly, r.day)
+		entry, ok := prices.Lookup(r.provider, r.model, d)
+		if !ok || entry.LongContextOver == 0 || r.sum {
+			continue
+		}
+		b := billable(r.tokens, found[conventionKey{r.emitter, r.provider}]) // in pricing.TokenTypes order
+		if b[0]+b[1]+b[2]+b[3] > entry.LongContextOver {
+			calls[model{entry.Ref(), entry.LongContextOver}]++
+		}
+	}
+	for m, n := range calls {
+		warn.add(fmt.Sprintf("LONG PROMPTS %s: %d calls had prompts over %d tokens, for which the provider charges more than the price used; their cost is too low",
+			m.ref, n, m.over))
+	}
 }
 
 // priceCall prices one record's tokens; false when one of its token types has no price.

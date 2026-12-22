@@ -32,8 +32,14 @@ const (
 	keyCacheWriteTokensOpenRouter = "gen_ai.usage.input_tokens.cache_write"
 	// The part of the cache writes that went to Anthropic's 1-hour cache.
 	keyCacheWrite1hTokensOpenRouter = "gen_ai.usage.input_tokens.cache_write_1h"
+	// The same count from the Anthropic SDK's built-in tracing.
+	keyCacheWrite1hTokensAnthropic = "anthropic.usage.cache_creation.ephemeral_1h_input_tokens"
 	// OpenRouter Broadcast's charge for the call, in USD; only used to check spendd's price.
 	keyReportedCost = "gen_ai.usage.total_cost"
+	// LiteLLM's own price of the call's tokens, in USD; their sum is used the same way. Its
+	// totals (original_cost, total_cost) also hold tool and routing fees, discounts and margins.
+	keyInputCostLiteLLM  = "gen_ai.cost.input_cost"
+	keyOutputCostLiteLLM = "gen_ai.cost.output_cost"
 
 	// Deprecated names, still emitted by older instrumentation.
 	keyProviderLegacy         = "gen_ai.system"

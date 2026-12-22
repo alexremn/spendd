@@ -845,7 +845,11 @@ func TestRunCrossCheck(t *testing.T) {
 			batch:   withPoints(batch(of(span(1, 0, "chat", 1000, 100), svcProd)), ignored(source.Resource{ServiceName: "a"}, source.KindInput, 2000)),
 			numbers: []int64{1000, 100, 2000, 0},
 		},
-		{name: "count-from spans never checks", countFrom: CountSpans, batch: spansAnd(ignored(svcA, source.KindInput, 2000), ignored(svcA, source.KindOutput, 200))},
+		{
+			name: "count-from spans checks too", countFrom: CountSpans,
+			batch:   spansAnd(ignored(svcA, source.KindInput, 2000), ignored(svcA, source.KindOutput, 200)),
+			numbers: []int64{1000, 100, 2000, 200},
+		},
 		{name: "count-from metrics never checks", countFrom: CountMetrics, batch: spansAnd(ignored(svcA, source.KindInput, 2000), ignored(svcA, source.KindOutput, 200))},
 		{name: "a metrics-only service is never checked", batch: spansAnd(ignored(svcB, source.KindInput, 5000))},
 		{
@@ -991,5 +995,25 @@ func TestRunCrossCheckIsDeterministic(t *testing.T) {
 		if again := run(t, b, Options{}).Warnings; !slices.Equal(again, first) {
 			t.Fatalf("warnings differ between runs:\n%q\n%q", first, again)
 		}
+	}
+}
+
+func TestSpansModeWarnsAboutServicesWithOnlyMetrics(t *testing.T) {
+	const phrase = "so --count-from spans leaves them out"
+	b := withPoints(batch(span(1, 0, "chat", 1000, 100)),
+		metricPoint(svcA, source.KindInput, 1000), metricPoint(svcB, source.KindInput, 500), metricPoint(svcB, source.KindOutput, 70))
+
+	w := warningWith(t, run(t, b, Options{CountFrom: CountSpans}).Warnings, phrase)
+	if !strings.Contains(w, `"b"`) || !hasNumber(w, 570) {
+		t.Errorf("warning %q does not name service b and its 570 tokens", w)
+	}
+	noWarningWith(t, run(t, b, Options{CountFrom: CountAuto}).Warnings, phrase)
+	noWarningWith(t, run(t, b, Options{CountFrom: CountMetrics}).Warnings, phrase)
+
+	// Another deployment of a service that does have spans is named as that deployment.
+	prod, staging := source.Resource{ServiceName: "a", Environment: "prod"}, source.Resource{ServiceName: "a", Environment: "staging"}
+	b = withPoints(batch(of(span(1, 0, "chat", 1000, 100), prod)), metricPoint(staging, source.KindInput, 500))
+	if w := warningWith(t, run(t, b, Options{CountFrom: CountSpans}).Warnings, phrase); !strings.Contains(w, "environment=staging") {
+		t.Errorf("warning %q does not name the staging deployment", w)
 	}
 }

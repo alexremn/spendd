@@ -18,7 +18,7 @@
     ]
   },
   "pricing": {
-    "table_version": "2026-12-18",
+    "table_version": "2026-12-22",
     "currency": "USD",
     "unit": "per_1m_tokens"
   },
@@ -135,6 +135,7 @@
     }
   ],
   "warnings": [
+    "LONG PROMPTS anthropic/claude-haiku-5-5: 1 calls had prompts over 100000 tokens, for which the provider charges more than the price used; their cost is too low",
     "UNPRICED mistral_ai/mistral-large-3: 320000 tokens have no cost (no price entry); add the model with --prices"
   ]
 }

@@ -75,7 +75,7 @@ func selectSpans(b *source.Batch, c *Counting, warn *warnings) selection {
 		sel.usage = append(sel.usage, s)
 	}
 	above := usageAbove(b.Links, sel.usage)
-	sel.usage = withCallerProviders(sel.usage, above)
+	sel.usage = withCallerCache(withResponseProviders(withCallerProviders(sel.usage, above)), above)
 	sel.own = ownView(sel.usage, above)
 	spans := sel.usage
 
@@ -103,9 +103,10 @@ func selectSpans(b *source.Batch, c *Counting, warn *warnings) selection {
 			leafAt = append(leafAt, i)
 		}
 	}
-	warnShortfall(spans, above, around, leafAt, conventions(evidence(spans)), warn)
+	found := conventions(evidence(spans))
+	warnShortfall(spans, above, around, leafAt, found, warn)
 
-	sel.counted = uniqueResponses(leaves, c)
+	sel.counted = uniqueResponses(leaves, found, c)
 	return sel
 }
 
@@ -127,6 +128,103 @@ func withCallerProviders(spans []source.Span, above []int) []source.Span {
 		}
 	}
 	return filled
+}
+
+// withResponseProviders returns the spans with a provider filled in where a span names none
+// but another span of the same response does: the caller's, when trace context was lost
+// between it and the gateway. Without it the two would count as different responses.
+func withResponseProviders(spans []source.Span) []source.Span {
+	named := map[string]string{} // response ID -> provider, "" when spans name several
+	for _, s := range spans {
+		if s.ResponseID == "" || s.Provider == "" {
+			continue
+		}
+		if p, seen := named[s.ResponseID]; seen && p != s.Provider {
+			named[s.ResponseID] = ""
+			continue
+		}
+		named[s.ResponseID] = s.Provider
+	}
+	filled := slices.Clone(spans)
+	for i, s := range filled {
+		if s.Provider == "" && s.ResponseID != "" {
+			filled[i].Provider = named[s.ResponseID]
+		}
+	}
+	return filled
+}
+
+// withCallerCache returns the spans with the cache counts filled in where a call's innermost
+// span reports none but the nearest usage span around it that repeats the call does.
+// LiteLLM's span has only the full input, so its cached tokens would be priced as plain
+// input. As with providers, the walk stops at an agent's span. It also stops at a span
+// around several calls: which of them hit the cache is not known.
+func withCallerCache(spans []source.Span, above []int) []source.Span {
+	outer := make([]bool, len(spans))
+	for _, j := range above {
+		if j >= 0 {
+			outer[j] = true
+		}
+	}
+	calls := make([]int, len(spans)) // innermost spans beneath each span
+	for i := range spans {
+		if outer[i] {
+			continue
+		}
+		for j, hops := above[i], 0; j >= 0 && hops < maxChecked; j, hops = above[j], hops+1 {
+			calls[j]++
+		}
+	}
+	found := conventions(evidence(spans))
+	filled := slices.Clone(spans)
+	for i := range filled {
+		if outer[i] {
+			continue
+		}
+		for j, hops := above[i], 0; j >= 0 && hops < maxChecked && calls[j] == 1 && !aggregating[spans[j].Operation]; j, hops = above[j], hops+1 {
+			if t, ok := cacheFrom(spans[i], spans[j], found); ok {
+				filled[i].Tokens = t
+				break
+			}
+		}
+	}
+	return filled
+}
+
+// cacheFrom returns inner's tokens with the cache counts of other, a span of the same call,
+// where inner lacks them. inner's input must be other's with the cached tokens in it: any
+// other number says that the two do not describe the same tokens.
+func cacheFrom(inner, other source.Span, found map[conventionKey]convention) (source.Tokens, bool) {
+	t, o := inner.Tokens, other.Tokens
+	cached := o.CacheRead + o.CacheWrite
+	if t.CacheRead+t.CacheWrite > 0 {
+		// Both know the cache counts, but only other knows which writes were 1-hour ones. One
+		// of the two may leave cached tokens out of its input.
+		same := t.CacheRead == o.CacheRead && t.CacheWrite == o.CacheWrite &&
+			(t.Input == o.Input || t.Input == o.Input+cached || t.Input+cached == o.Input)
+		if !same || t.CacheWrite1h > 0 || o.CacheWrite1h == 0 {
+			return t, false
+		}
+		t.CacheWrite1h = o.CacheWrite1h
+		return t, true
+	}
+	own, cv := found[conventionKey{inner.Emitter, inner.Provider}], found[conventionKey{other.Emitter, other.Provider}]
+	if cached == 0 || own.read || own.write {
+		return t, false
+	}
+	full := o.Input
+	if cv.read {
+		full += o.CacheRead
+	}
+	if cv.write {
+		full += o.CacheWrite
+	}
+	// The second sum: other leaves its cached tokens out, but none of its spans showed it.
+	if t.Input != full && t.Input != o.Input+cached {
+		return t, false
+	}
+	t.CacheRead, t.CacheWrite, t.CacheWrite1h = o.CacheRead, o.CacheWrite, o.CacheWrite1h
+	return t, true
 }
 
 // topmost returns, for each span, the index of the outermost usage span above it, or its
@@ -336,7 +434,8 @@ func ownView(spans []source.Span, above []int) []source.Span {
 
 // warnShortfall warns when excluded outer spans report more tokens than the calls counted
 // beneath them: an inner call is then missing its usage or its span, or the outer span has
-// usage of its own. Totals are compared in full — with the cached and reasoning tokens an
+// usage of its own. It also warns when the tokens are all there but not the cache counts.
+// Totals are compared in full — with the cached and reasoning tokens an
 // emitter reports separately added back — so that an outer span following the spec and an
 // inner one that does not are not mistaken for a gap.
 func warnShortfall(spans []source.Span, above []int, around []bool, leafAt []int, found map[conventionKey]convention, warn *warnings) {
@@ -354,21 +453,33 @@ func warnShortfall(spans []source.Span, above []int, around []bool, leafAt []int
 		}
 		return n
 	}
-	beneath := make([]int64, len(spans))
+	cached := func(s source.Span) int64 { return s.Tokens.CacheRead + s.Tokens.CacheWrite }
+	beneath, cachedBeneath := make([]int64, len(spans)), make([]int64, len(spans))
 	for _, i := range leafAt {
-		n := gross(spans[i])
+		n, k := gross(spans[i]), cached(spans[i])
 		for j, hops := above[i], 0; j >= 0 && hops < maxChecked; j, hops = above[j], hops+1 {
 			beneath[j] += n
+			cachedBeneath[j] += k
 		}
 	}
-	var short int
-	var worst int64
+	var short, uncached int
+	var worst, worstCached int64
 	for i, s := range spans {
-		reported := gross(s)
-		if gap := reported - beneath[i]; around[i] && float64(gap) > crossCheckTolerance*float64(reported) {
+		if !around[i] {
+			continue
+		}
+		reported, hit := gross(s), cached(s)
+		if gap := reported - beneath[i]; float64(gap) > crossCheckTolerance*float64(reported) {
 			short++
 			worst = max(worst, gap)
+		} else if gap := hit - cachedBeneath[i]; float64(gap) > crossCheckTolerance*float64(hit) {
+			uncached++
+			worstCached = max(worstCached, gap)
 		}
+	}
+	if uncached > 0 {
+		warn.add(fmt.Sprintf("%d agent or wrapper spans report more cached tokens than the calls counted beneath them (up to %d more on one span): the calls' own spans do not say which tokens were cached, so those are priced as plain input",
+			uncached, worstCached))
 	}
 	if short > 0 {
 		warn.add(fmt.Sprintf("%d agent or wrapper spans report more tokens than the calls counted beneath them (up to %d more on one span): an inner call is missing its usage, or the outer span has usage of its own. Only the inner calls were counted",
@@ -381,8 +492,9 @@ func warnShortfall(spans []source.Span, above []int, around []bool, leafAt []int
 // is kept. When trace context was lost between an application and its gateway, both
 // report the response in separate traces: a duplicate from another service that encloses
 // the kept span in time is its caller and is charged, the widest one if there are several.
-// A caller known from the trace itself is never overridden.
-func uniqueResponses(leaves []call, c *Counting) []call {
+// A caller known from the trace itself is never overridden. Cache counts that the kept span
+// lacks are taken from a duplicate, as they are from a caller in the same trace.
+func uniqueResponses(leaves []call, found map[conventionKey]convention, c *Counting) []call {
 	sorted := slices.Clone(leaves)
 	slices.SortStableFunc(sorted, func(a, b call) int {
 		return cmp.Or(a.span.End.Compare(b.span.End), compareSpans(a.span, b.span))
@@ -405,6 +517,7 @@ func uniqueResponses(leaves []call, c *Counting) []call {
 		}
 		c.DuplicateResponses++
 		first := counted[i].span
+		counted[i].span.Tokens, _ = cacheFrom(first, l.span, found)
 		_, reattributed := enclosed[i]
 		fromTrace := counted[i].res != first.Resource && !reattributed
 		encloses := !l.span.Start.IsZero() && !first.Start.IsZero() && !l.span.Start.After(first.Start)

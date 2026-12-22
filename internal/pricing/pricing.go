@@ -39,7 +39,10 @@ type Entry struct {
 	Model         string
 	EffectiveFrom time.Time // zero means "always"
 	Source        string
-	rates         map[TokenType]*big.Rat // USD per 1M tokens
+	// LongContextOver is the prompt size in tokens above which the provider charges more
+	// than these rates, 0 when it does not.
+	LongContextOver int64
+	rates           map[TokenType]*big.Rat // USD per 1M tokens
 }
 
 // Rate returns the USD price per 1M tokens of type t. Reasoning falls back to the output
@@ -88,16 +91,17 @@ func Default() (*Table, error) {
 }
 
 type fileEntry struct {
-	Provider      string   `yaml:"provider"`
-	Model         string   `yaml:"model"`
-	EffectiveFrom day      `yaml:"effective_from"`
-	Input         *decimal `yaml:"input"`
-	Output        *decimal `yaml:"output"`
-	CacheRead     *decimal `yaml:"cache_read"`
-	CacheWrite    *decimal `yaml:"cache_write"`
-	CacheWrite1h  *decimal `yaml:"cache_write_1h"`
-	Reasoning     *decimal `yaml:"reasoning"`
-	Source        string   `yaml:"source"`
+	Provider        string   `yaml:"provider"`
+	Model           string   `yaml:"model"`
+	EffectiveFrom   day      `yaml:"effective_from"`
+	Input           *decimal `yaml:"input"`
+	Output          *decimal `yaml:"output"`
+	CacheRead       *decimal `yaml:"cache_read"`
+	CacheWrite      *decimal `yaml:"cache_write"`
+	CacheWrite1h    *decimal `yaml:"cache_write_1h"`
+	Reasoning       *decimal `yaml:"reasoning"`
+	LongContextOver int64    `yaml:"long_context_over"`
+	Source          string   `yaml:"source"`
 }
 
 type file struct {
@@ -153,14 +157,18 @@ func Parse(data []byte) (*Table, error) {
 
 func (fe fileEntry) entry() (*Entry, error) {
 	e := &Entry{
-		Provider:      normalize(fe.Provider),
-		Model:         normalize(fe.Model),
-		EffectiveFrom: fe.EffectiveFrom.Time,
-		Source:        fe.Source,
-		rates:         map[TokenType]*big.Rat{},
+		Provider:        normalize(fe.Provider),
+		Model:           normalize(fe.Model),
+		EffectiveFrom:   fe.EffectiveFrom.Time,
+		Source:          fe.Source,
+		LongContextOver: fe.LongContextOver,
+		rates:           map[TokenType]*big.Rat{},
 	}
 	if e.Provider == "" || e.Model == "" {
 		return nil, errors.New("provider and model are required")
+	}
+	if e.LongContextOver < 0 {
+		return nil, errors.New("long_context_over is negative")
 	}
 	for t, d := range map[TokenType]*decimal{
 		Input: fe.Input, Output: fe.Output, CacheRead: fe.CacheRead,

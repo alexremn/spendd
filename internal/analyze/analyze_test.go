@@ -736,6 +736,151 @@ func TestOutermostServiceGetsTheInnermostRecord(t *testing.T) {
 	}
 }
 
+// A gateway such as LiteLLM reports input with the cached tokens in it and does not say how
+// many were cached; the caller's span of the same call does.
+func TestGatewayRecordTakesTheCallersCacheSplit(t *testing.T) {
+	cached := func(s source.Span, read, write, write1h int64) source.Span {
+		s.Tokens.CacheRead, s.Tokens.CacheWrite, s.Tokens.CacheWrite1h = read, write, write1h
+		return s
+	}
+	gateway := func(n, parent byte, in int64) source.Span {
+		s := withResponse(of(span(n, parent, "chat", in, 100), svcB), "R")
+		s.End = s.End.Add(-time.Millisecond) // it answers before its caller is done
+		return s
+	}
+	noProvider := func(s source.Span) source.Span { s.Provider = ""; return s }
+	split := func(in, read, write, write1h int64) map[pricing.TokenType]int64 {
+		m := map[pricing.TokenType]int64{pricing.Output: 100}
+		for typ, n := range map[pricing.TokenType]int64{pricing.Input: in, pricing.CacheRead: read, pricing.CacheWrite: write, pricing.CacheWrite1h: write1h} {
+			if n > 0 {
+				m[typ] = n
+			}
+		}
+		return m
+	}
+	tests := []struct {
+		name  string
+		batch *source.Batch
+		want  map[pricing.TokenType]int64
+	}{
+		{
+			name:  "caller input includes the cached tokens",
+			batch: batch(cached(span(1, 0, "chat", 1000, 100), 700, 200, 150), gateway(2, 1, 1000)),
+			want:  split(100, 700, 50, 150),
+		},
+		{
+			name:  "caller input leaves the cached tokens out",
+			batch: batch(cached(span(1, 0, "chat", 100, 100), 700, 200, 0), gateway(2, 1, 1000)),
+			want:  split(100, 700, 200, 0),
+		},
+		{
+			name: "through a framework span that does not report them either",
+			batch: batch(cached(span(1, 0, "chat", 1000, 100), 700, 200, 0), span(2, 1, "chat", 1000, 100),
+				gateway(3, 2, 1000)),
+			want: split(100, 700, 200, 0),
+		},
+		{
+			name:  "an agent's sum is not the call's",
+			batch: batch(cached(span(1, 0, "invoke_agent", 1000, 100), 700, 200, 0), gateway(2, 1, 1000)),
+			want:  split(1000, 0, 0, 0),
+		},
+		{
+			name:  "a caller whose input is another number describes something else",
+			batch: batch(cached(span(1, 0, "chat", 3000, 300), 700, 200, 0), gateway(2, 1, 1000)),
+			want:  split(1000, 0, 0, 0),
+		},
+		{
+			name:  "the gateway's own cache counts are kept",
+			batch: batch(cached(span(1, 0, "chat", 1000, 100), 700, 200, 0), cached(gateway(2, 1, 1000), 600, 100, 0)),
+			want:  split(300, 600, 100, 0),
+		},
+		{
+			name:  "only the 1-hour part is missing",
+			batch: batch(cached(span(1, 0, "chat", 1000, 100), 700, 200, 150), cached(gateway(2, 1, 1000), 700, 200, 0)),
+			want:  split(100, 700, 50, 150),
+		},
+		{
+			name:  "only the 1-hour part is missing and the caller leaves cached tokens out",
+			batch: batch(cached(span(1, 0, "chat", 100, 100), 700, 200, 150), cached(gateway(2, 1, 1000), 700, 200, 0)),
+			want:  split(100, 700, 50, 150),
+		},
+		{
+			name:  "only the 1-hour part is missing and the gateway leaves cached tokens out",
+			batch: batch(cached(span(1, 0, "chat", 1000, 100), 700, 200, 150), cached(gateway(2, 1, 100), 700, 200, 0)),
+			want:  split(100, 700, 50, 150),
+		},
+		{
+			name:  "caller input leaves out cached tokens that would fit in it",
+			batch: batch(cached(span(1, 0, "chat", 1000, 100), 700, 0, 0), gateway(2, 1, 1700)),
+			want:  split(1000, 700, 0, 0),
+		},
+		{
+			name:  "the 1-hour part of another number of tokens is not taken",
+			batch: batch(cached(span(1, 0, "chat", 5000, 100), 0, 200, 200), cached(gateway(2, 1, 1000), 0, 200, 0)),
+			want:  split(800, 0, 200, 0),
+		},
+		{
+			name:  "trace context was lost and the gateway names no provider",
+			batch: batch(withResponse(cached(span(1, 0, "chat", 1000, 100), 700, 200, 0), "R"), inTrace(noProvider(gateway(2, 0, 1000)), 2)),
+			want:  split(100, 700, 200, 0),
+		},
+		{
+			name:  "trace context was lost between the two",
+			batch: batch(withResponse(cached(span(1, 0, "chat", 1000, 100), 700, 200, 0), "R"), inTrace(gateway(2, 0, 1000), 2)),
+			want:  split(100, 700, 200, 0),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for order, b := range map[string]*source.Batch{"in order": tt.batch, "reversed": reversed(tt.batch)} {
+				if got := tokensByType(run(t, b, Options{}).Rows); !reflect.DeepEqual(got, tt.want) {
+					t.Errorf("%s: tokens = %v, want %v", order, got, tt.want)
+				}
+			}
+		})
+	}
+}
+
+func TestCachedTokensTheCountedCallsLackAreWarnedAbout(t *testing.T) {
+	const phrase = "more cached tokens than the calls counted beneath them"
+	read := func(s source.Span, n int64) source.Span { return withCacheRead(s, n) }
+	gateway := func(n, parent byte, in int64) source.Span { return of(span(n, parent, "chat", in, 100), svcB) }
+	exclusive := inTrace(read(gateway(9, 0, 100), 900), 9) // shows that the gateway leaves cached tokens out
+	tests := []struct {
+		name  string
+		batch *source.Batch
+		read  int64 // cache reads counted
+		gap   int64 // 0: no warning
+	}{
+		{"two calls under one caller: which one hit the cache is not known",
+			batch(read(span(1, 0, "chat", 1000, 200), 700), gateway(2, 1, 1000), gateway(3, 1, 1000)), 0, 700},
+		{"one of two calls reports them",
+			batch(read(span(1, 0, "chat", 2000, 200), 700), read(gateway(2, 1, 1000), 700), gateway(3, 1, 1000)), 700, 0},
+		{"an agent's sum over a call without them",
+			batch(read(span(1, 0, "invoke_agent", 1000, 100), 700), gateway(2, 1, 1000)), 0, 700},
+		{"the gateway is known to leave cached tokens out of its input",
+			batch(read(span(1, 0, "chat", 1000, 100), 700), gateway(2, 1, 1000), exclusive), 900, 700},
+		{"taken from the caller", batch(read(span(1, 0, "chat", 1000, 100), 700), gateway(2, 1, 1000)), 700, 0},
+		{"a missing call is the other warning",
+			batch(read(span(1, 0, "invoke_agent", 5000, 500), 700), gateway(2, 1, 1000)), 0, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for order, b := range map[string]*source.Batch{"in order": tt.batch, "reversed": reversed(tt.batch)} {
+				res := run(t, b, Options{})
+				if got := tokensByType(res.Rows)[pricing.CacheRead]; got != tt.read {
+					t.Errorf("%s: cache reads = %d, want %d", order, got, tt.read)
+				}
+				if tt.gap == 0 {
+					noWarningWith(t, res.Warnings, phrase)
+				} else if w := warningWith(t, res.Warnings, phrase); !hasNumber(w, tt.gap) {
+					t.Errorf("%s: warning %q does not name %d", order, w, tt.gap)
+				}
+			}
+		})
+	}
+}
+
 func TestResponseDedupAcrossTraces(t *testing.T) {
 	at := func(h, m, s int) time.Time { return time.Date(2026, 3, 1, h, m, s, 0, time.UTC) }
 	timed := func(s source.Span, start, end time.Time) source.Span { s.Start, s.End = start, end; return s }
@@ -1292,7 +1437,7 @@ func TestLenientCoverageWarning(t *testing.T) {
 	}{
 		{"auto: matched through a missing environment", CountAuto, withPoints(chat(staging), metricPoint(checkout, source.KindInput, 500)), true, true},
 		{"auto: exact match", CountAuto, withPoints(chat(prod), metricPoint(prod, source.KindInput, 500)), true, false},
-		{"spans mode", CountSpans, withPoints(chat(staging), metricPoint(checkout, source.KindInput, 500)), true, false},
+		{"spans mode", CountSpans, withPoints(chat(staging), metricPoint(checkout, source.KindInput, 500)), true, true},
 		{"metrics mode", CountMetrics, withPoints(chat(staging), metricPoint(checkout, source.KindInput, 500)), false, false},
 	}
 	for _, tt := range tests {
@@ -1654,4 +1799,42 @@ func TestCostCheckReportedZero(t *testing.T) {
 	}
 	warningWith(t, res.Warnings, "COST CHECK openai/gpt-test")
 	noWarningWith(t, res.Warnings, "COST CHECK openai/free-test")
+}
+
+// Haiku 5.5 costs five times as much for prompts over 100,000 tokens, cached ones included.
+func TestLongPromptsAreWarnedAbout(t *testing.T) {
+	tbl, err := pricing.Parse([]byte("version: v\ncurrency: USD\nunit: per_1m_tokens\nmodels:\n" +
+		"  - {provider: openai, model: gpt-test, input: 1, output: 1, cache_read: 1, long_context_over: 1000}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exclusive := of(withCacheRead(span(4, 0, "chat", 100, 10), 950), svcB) // 1050 with the cached ones
+	res := run(t, batch(span(1, 0, "chat", 1000, 5000), span(2, 0, "chat", 1001, 10), span(3, 0, "chat", 9000, 10), exclusive), Options{Prices: tbl})
+	if w := warningWith(t, res.Warnings, "LONG PROMPTS"); !strings.Contains(w, "openai/gpt-test: 3 calls") || !hasNumber(w, 1000) {
+		t.Errorf("warning %q does not name openai/gpt-test, 3 calls and the limit", w)
+	}
+	noWarningWith(t, run(t, batch(span(1, 0, "chat", 1000, 5000)), Options{Prices: tbl}).Warnings, "LONG PROMPTS")
+	// An agent's span without its calls: the sum says nothing about the size of one prompt.
+	noWarningWith(t, run(t, batch(span(1, 0, "invoke_agent", 5000, 10)), Options{Prices: tbl}).Warnings, "LONG PROMPTS")
+}
+
+// A response ID that two providers claim does not say whose call the unnamed one is.
+func TestResponseOfTwoProvidersNamesNone(t *testing.T) {
+	named := func(n byte, provider string) source.Span {
+		s := inTrace(withResponse(span(n, 0, "chat", 1000, 100), "R"), n)
+		s.Provider = provider
+		return s
+	}
+	b := batch(named(1, "openai"), named(2, "anthropic"), named(3, ""))
+	for order, b := range map[string]*source.Batch{"in order": b, "reversed": reversed(b)} {
+		unnamed := 0
+		for _, r := range run(t, b, Options{}).Rows {
+			if r.Provider == Unknown {
+				unnamed++
+			}
+		}
+		if unnamed == 0 {
+			t.Errorf("%s: the call without a provider was given one", order)
+		}
+	}
 }

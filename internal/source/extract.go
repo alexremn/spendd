@@ -125,16 +125,16 @@ func tokensOf(attrs pcommon.Map) (t Tokens, deprecated, ok bool) {
 	}
 	t.Input = read(keyInputTokens, keyInputTokensLegacy)
 	t.Output = read(keyOutputTokens, keyOutputTokensLegacy)
-	// orOpenRouter picks OpenRouter's name when the current one is absent; it is not deprecated.
-	orOpenRouter := func(current, openRouter string) string {
-		if _, found := attrs.Get(current); found {
-			return current
+	// or picks a vendor's name when the first one is absent; it is not deprecated.
+	or := func(first, vendor string) string {
+		if _, found := attrs.Get(first); found {
+			return first
 		}
-		return openRouter
+		return vendor
 	}
-	t.CacheRead = read(orOpenRouter(keyCacheReadTokens, keyCacheReadTokensOpenRouter), keyCacheReadTokensOpenLLMetry)
-	t.CacheWrite = read(orOpenRouter(keyCacheWriteTokens, keyCacheWriteTokensOpenRouter), keyCacheWriteTokensLegacy, keyCacheWriteTokensOpenLLMetry)
-	t.CacheWrite1h = read(keyCacheWrite1hTokensOpenRouter)
+	t.CacheRead = read(or(keyCacheReadTokens, keyCacheReadTokensOpenRouter), keyCacheReadTokensOpenLLMetry)
+	t.CacheWrite = read(or(keyCacheWriteTokens, keyCacheWriteTokensOpenRouter), keyCacheWriteTokensLegacy, keyCacheWriteTokensOpenLLMetry)
+	t.CacheWrite1h = read(or(keyCacheWrite1hTokensOpenRouter, keyCacheWrite1hTokensAnthropic))
 	// 1-hour writes are cache writes, also where the total is missing or says fewer.
 	t.CacheWrite = max(t.CacheWrite, t.CacheWrite1h)
 	t.Reasoning = read(keyReasoningTokens)
@@ -145,9 +145,23 @@ func tokensOf(attrs pcommon.Map) (t Tokens, deprecated, ok bool) {
 // reads back as the same number. An unusable value only leaves the call out of the cost
 // check, so it is dropped rather than making the span invalid.
 func reportedCost(attrs pcommon.Map) string {
-	v, found := attrs.Get(keyReportedCost)
-	if !found {
+	f, ok := cost(attrs, keyReportedCost)
+	if _, found := attrs.Get(keyReportedCost); !found {
+		in, okIn := cost(attrs, keyInputCostLiteLLM)
+		out, okOut := cost(attrs, keyOutputCostLiteLLM)
+		f, ok = in+out, okIn && okOut
+	}
+	if !ok {
 		return ""
+	}
+	return strconv.FormatFloat(f, 'g', -1, 64)
+}
+
+// cost reads a cost attribute in USD; false when it is absent or no plausible cost.
+func cost(attrs pcommon.Map, key string) (float64, bool) {
+	v, found := attrs.Get(key)
+	if !found {
+		return 0, false
 	}
 	var f float64
 	switch v.Type() {
@@ -156,12 +170,9 @@ func reportedCost(attrs pcommon.Map) string {
 	case pcommon.ValueTypeInt:
 		f = float64(v.Int())
 	default:
-		return ""
+		return 0, false
 	}
-	if math.IsNaN(f) || f < 0 || f > maxReportedCost {
-		return ""
-	}
-	return strconv.FormatFloat(f, 'g', -1, 64)
+	return f, f >= 0 && f <= maxReportedCost // false for NaN too
 }
 
 // Bounds on what one record may claim. Telemetry is untrusted: a single absurd value must

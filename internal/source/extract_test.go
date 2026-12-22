@@ -228,6 +228,16 @@ func TestExtractDeprecatedNames(t *testing.T) {
 			want: Span{Provider: "Anthropic", Tokens: Tokens{Input: 1629, CacheRead: 12, CacheWrite: 1390}, Deprecated: true},
 		},
 		{
+			// anthropic 2.8.0's built-in tracing, from the validation lab.
+			name: "the Anthropic SDK's 1-hour cache writes",
+			attrs: []string{
+				kv("gen_ai.usage.input_tokens", iv(1000)), kv("gen_ai.usage.cache_write.input_tokens", iv(900)),
+				kv("anthropic.usage.cache_creation.ephemeral_1h_input_tokens", iv(700)),
+				kv("anthropic.usage.cache_creation.ephemeral_5m_input_tokens", iv(200)),
+			},
+			want: Span{Tokens: Tokens{Input: 1000, CacheWrite: 900, CacheWrite1h: 700}},
+		},
+		{
 			name:  "an OpenLLMetry cache name alone is deprecated",
 			attrs: []string{kv("gen_ai.usage.input_tokens", iv(100)), kv("gen_ai.usage.cache_read_input_tokens", iv(40))},
 			want:  Span{Tokens: Tokens{Input: 100, CacheRead: 40}, Deprecated: true},
@@ -354,6 +364,11 @@ func TestExtractReportedCost(t *testing.T) {
 		{"double in exponent form", []string{kv("gen_ai.usage.total_cost", `{"doubleValue":1E-7}`)}, "1e-07"},
 		{"int", []string{kv("gen_ai.usage.total_cost", iv(0))}, "0"},
 		{"absent", nil, ""},
+		{"LiteLLM's token costs, without its tool and routing fees", []string{kv("gen_ai.cost.input_cost", `{"doubleValue":0.25}`),
+			kv("gen_ai.cost.output_cost", `{"doubleValue":0.5}`), kv("gen_ai.cost.original_cost", `{"doubleValue":0.76}`)}, "0.75"},
+		{"only one of LiteLLM's token costs", []string{kv("gen_ai.cost.input_cost", iv(1))}, ""},
+		{"an unusable one of LiteLLM's token costs", []string{kv("gen_ai.cost.input_cost", iv(1)), kv("gen_ai.cost.output_cost", iv(-1))}, ""},
+		{"OpenRouter's name wins", []string{kv("gen_ai.usage.total_cost", iv(2)), kv("gen_ai.cost.input_cost", iv(3)), kv("gen_ai.cost.output_cost", iv(3))}, "2"},
 		{"negative", []string{kv("gen_ai.usage.total_cost", `{"doubleValue":-0.5}`)}, ""},
 		{"NaN", []string{kv("gen_ai.usage.total_cost", `{"doubleValue":"NaN"}`)}, ""},
 		{"infinity", []string{kv("gen_ai.usage.total_cost", `{"doubleValue":"Infinity"}`)}, ""},

@@ -112,6 +112,7 @@ type record struct {
 	day      string
 	tokens   source.Tokens
 	cost     string // cost the span reported for the call, "" when none
+	sum      bool   // an agent's or workflow's span: its tokens may be several calls'
 }
 
 type bucket struct {
@@ -174,14 +175,18 @@ func Run(b *source.Batch, opts Options) (*Result, error) {
 		return nil, err
 	}
 	res.CostCheck = checkCosts(fromSpans, found, opts.Prices, warn)
+	warnLongPrompts(fromSpans, found, opts.Prices, warn)
 	if len(exclusive) > 0 {
 		warn.add(fmt.Sprintf("totals that exclude cached or reasoning tokens were reported by %s; they were used as reported instead of being reduced by those tokens",
 			list(slices.Sorted(maps.Keys(exclusive)))))
 	}
-	covered.warn(warn)
-	if opts.CountFrom == CountAuto {
+	if opts.CountFrom != CountMetrics {
 		crossCheck(sel.own, b.Points, covered.has, found, warn)
 	}
+	if opts.CountFrom == CountSpans {
+		warnOnlyMetrics(b.Points, covered.has, warn)
+	}
+	covered.warn(warn) // last: it reports the matches made above
 	if res.Rows, err = price(agg, opts, warn); err != nil {
 		return nil, err
 	}
@@ -248,7 +253,7 @@ func spanRecords(calls []call, c *Counting, res *Result) []record {
 		recs = append(recs, record{
 			res: k.res, origin: s.Resource.ServiceName, emitter: s.Emitter, provider: s.Provider,
 			model: model(s.ResponseModel, s.RequestModel), day: usageDay(s.End), tokens: s.Tokens,
-			cost: s.ReportedCost,
+			cost: s.ReportedCost, sum: aggregating[s.Operation],
 		})
 	}
 	return recs
