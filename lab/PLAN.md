@@ -9,8 +9,8 @@ confirmed here yet.
 
 ## What a run costs and touches
 
-- **Spend:** about $2.20 expected, $11.40 if every call hits every limit, **$15 hard cap** enforced
-  by the traffic driver. One paid step per command; none runs without you.
+- **Spend:** about $3 expected (the driver's dry run says $2.20, and the runs cost about 30%
+  more), $11.40 if every call hits every limit, **$15 hard cap** enforced by the traffic driver. One paid step per command; none runs without you.
 - **Provider:** Anthropic only. `claude-haiku-5-5` for most calls, `claude-sonnet-5-5` for contrast.
 - **Days:** traffic on three separate UTC dates, then up to a day for the bill to settle.
 - **Keys:** read only from `lab/.env` (gitignored). `SPENDD_LAB_API_KEY` goes to the services,
@@ -94,8 +94,8 @@ $0.01 / $0.10; 5-minute cache write $0.125 / $2.50):
 | Day 3 (×1.4) | 2,002 | $1.01 | $5.23 |
 | **Three days with preflight** | | **$2.19** | **$11.41** |
 
-These are the driver's own dry-run figures (`python -m driver run --day n --dry-run`). The worst
-case prices every prompt at its size bound as a cache write, every reply at `max_tokens` and
+These are the driver's own dry-run figures (`python -m driver run --day n --dry-run`); the runs
+cost about 30% more. The worst case prices every prompt at its size bound as a cache write, every reply at `max_tokens` and
 every agent run at its turn limit; it is what the driver reserves, not what it expects. Most of
 the dollars are the Sonnet agent; most of the calls are Haiku. A repeat day after a fix fits
 under the cap at expected cost; in the worst case the driver stops when the cap is reached.

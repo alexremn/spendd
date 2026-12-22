@@ -8,9 +8,9 @@ says how, what matched, what did not and why, and how to repeat it. The lab itse
 
 ## Verdict
 
-- **Counting from spans, the default:** spendd matched the bill exactly for Sonnet on every day.
-  For Haiku it was about 27% low on every day. All of that gap is one service that keeps 10% of
-  its traces, and spendd warned about that service by name in every run.
+- **Counting from spans, which the default `auto` does for these services:** spendd matched the
+  bill exactly for Sonnet on every day. For Haiku it was about 27% low on every day. All of that
+  gap is one service that keeps 10% of its traces, and spendd warned about that service by name.
 - **The five services that keep every trace** matched the usage returned by the API exactly, on
   every day, for every model, including a gateway in the path, an agent loop with prompt caching,
   a framework wrapped around an instrumented SDK, and a library more than a year old with deprecated
@@ -19,8 +19,10 @@ says how, what matched, what did not and why, and how to repeat it. The lab itse
   services emit no token metrics spendd can use, the gateway's carry no provider, and the
   libraries' metrics treat cached tokens inconsistently.
 
-That meets the pass mark set in [docs/design/spike-result.md](design/spike-result.md): span-derived
-cost within about 10% of the bill per model and day, or spendd explains the gap.
+That meets the cost mark set in [docs/design/spike-result.md](design/spike-result.md): span-derived
+cost within about 10% of the bill per model and day, or spendd explains the gap. Haiku passes only
+through the second half. The other mark, that libraries emit the attributes spendd depends on, is
+met in part: see [What the libraries emit](#what-the-libraries-emit).
 
 ## Method
 
@@ -41,9 +43,9 @@ The six services, each isolating one hazard:
 | Service | Instrumentation | Hazard |
 |---|---|---|
 | `invoice-summarizer` | Anthropic SDK, built-in tracing | baseline |
-| `support-rag` | LangChain and the SDK, both instrumented by OpenLLMetry | two spans for one call; cached prefix |
-| `search-api` and `llm-gateway` | SDK calling through LiteLLM | the gateway's span must cost nothing; the caller pays |
-| `research-agent` | Strands Agents | agent parent carrying the sum of its turns; cache reads and writes; reasoning |
+| `support-rag` | LangChain instrumented by OpenLLMetry, over the SDK's built-in tracing | two spans for one call; cached prefix |
+| `search-api` and `llm-gateway` | SDK with built-in tracing, calling through LiteLLM | the gateway's span must cost nothing; the caller pays |
+| `research-agent` | Strands Agents, over the SDK's built-in tracing | agent parent carrying the sum of its turns; cache reads and writes; reasoning |
 | `legacy-batch` | OpenLLMetry 0.47.5 with an older SDK | deprecated attribute and cache names |
 | `chat-frontend` | the official OpenTelemetry instrumentation | traces sampled at 10%, metrics complete |
 
@@ -72,7 +74,8 @@ Difference from the bill, per model and day:
 | metrics | Haiku | −45.5% | −45.4% | −45.5% |
 
 `auto` chose spans for every service, so it matches spans. It warned that `chat-frontend`'s spans
-report about a tenth of the tokens its metrics do, and suggested `--count-from metrics`.
+report about a tenth of the tokens its metrics do, and suggested `--count-from metrics`. v0.1.7
+gave that warning only in `auto`; later versions also give it with `--count-from spans`.
 
 ### spendd against the ledger, per service
 
@@ -86,25 +89,33 @@ report about a tenth of the tokens its metrics do, and suggested `--count-from m
 | `legacy-batch` | 0.0% every day | +22.7%, +23.7%, +24.8% |
 | `chat-frontend` | −91.6%, −87.9%, −89.2% (sampled; warned) | 0.0% every day |
 
+LiteLLM also puts its own price of the tokens on each span. For every call through the gateway it equals the
+price spendd gives that call; spendd makes this comparison itself since v0.1.8.
+
 Why the metrics are off: `legacy-batch`'s metrics count cached tokens as plain input, so they are
 priced too high; `support-rag`'s leave cached tokens out, so they are priced too low. Neither
 metric says which tokens were cached.
 
 ### What the libraries emit
 
-- `gen_ai.response.id`: on every call span, except Strands' agent and loop spans, which carry
-  only totals.
-- Cache tokens: on the spans of every service that uses caching. LiteLLM's span has none, which
-  does not matter because the gateway is not charged.
-- Reasoning tokens: from the SDK, the official instrumentation and LiteLLM. OpenLLMetry and
-  Strands leave them out on some or all spans. No cost effect, since they are priced as output.
+- `gen_ai.response.id`: on every call span except Strands'. `research-agent` has it from the SDK's
+  own spans.
+- Provider: LiteLLM's is empty, and Strands names itself (`strands-agents`) instead of the model's
+  provider. Without the SDK's own spans beneath them, Strands' calls would be unpriced, with a
+  warning.
+- Cache tokens: on the spans of every service that used caching. LiteLLM's span has them only inside
+  a text attribute that spendd does not read, and it is the record spendd counts from. No lab
+  call through the gateway used caching, so this did not show; see [Problems found and fixed](#problems-found-and-fixed).
+- Reasoning tokens: from the SDK's built-in tracing and the official instrumentation. LiteLLM,
+  OpenLLMetry and Strands do not send them as `gen_ai.usage.*` attributes. No cost effect, since
+  they are priced as output.
 - `service.name`: set and usable on every service's spans and on every metric that was emitted.
 - Token metrics: only `gen_ai.client.token.usage`, the histogram the current conventions replace,
   from three of the services and the gateway. No library emits the newer token counters.
 
 ## Problems found and fixed
 
-All are in [v0.1.7](../CHANGELOG.md):
+Found by the lab's calls and fixed in [v0.1.7](../CHANGELOG.md):
 
 - LiteLLM sends the provider as an empty string on the gateway's span, which left calls through
   it unpriced. A record without a provider now takes the provider of the calling span around it.
@@ -118,6 +129,16 @@ All are in [v0.1.7](../CHANGELOG.md):
   list price next to the billed amount, and the current day. It warns when the account is not
   charged list price and while the bill's last day may still be missing calls.
 
+Found by reading the captured spans afterwards, and fixed in v0.1.8. The lab's calls
+did not exercise the first two, so those fixes are tested on constructed telemetry only:
+
+- Cached tokens of calls through LiteLLM were priced as plain input, because its span has no
+  attribute for them. They are now taken from the calling span.
+- Writes to Anthropic's 1-hour cache were priced as 5-minute ones, although the SDK's tracing
+  reports them apart.
+- `--count-from spans` gave no warning about a sampled service, or about one that reports only
+  metrics.
+
 ## Limits
 
 - **Not production telemetry.** The traffic was synthetic and small, from Python services built
@@ -125,6 +146,13 @@ All are in [v0.1.7](../CHANGELOG.md):
 - **One provider, one account, two models**, at list price on the standard tier. Batch, priority
   tier, discounts and other providers' bills were not part of it. spendd's OpenRouter path was
   checked separately against a real OpenRouter bill ([docs/openrouter.md](openrouter.md)).
+- **Three of the five exact services were counted from the Anthropic SDK's own spans:**
+  `invoice-summarizer`, `support-rag` and `research-agent`. The last two say little about how
+  LangChain's or Strands' spans would count on their own.
+- **The v0.1.7 fixes were made on this lab's telemetry**, so the match shows that they work here,
+  not that other libraries need none.
+- **Not exercised:** caching through the gateway, the 1-hour cache, and prompts over 100,000
+  tokens, for which Haiku costs more than spendd assumes (it warns about them since v0.1.8).
 - **The bill has no services**, so per-service accuracy rests on the ledger, not the bill.
 - **Sampled traces are only warned about.** Whether `auto` should count a service from its
   metrics when its spans look sampled is open; with today's metrics that would trade one error

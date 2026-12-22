@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-22
+
+### Added
+
+- Prices for Claude Opus 5.6, Claude Sonnet 5.6 and GPT-6.3 Astra, and cache-write prices for
+  GPT-6 Sol and the GPT-5.6 models. The table was checked against the providers' pages again.
+- A warning counts the calls whose prompt is long enough for the provider to charge more than the
+  table's price (Claude Haiku 5.5 over 100,000 tokens, most OpenAI models over 272,000). Price files
+  can set the size with `long_context_over`.
+- The cost check also covers calls through LiteLLM, against the token costs that its default
+  OpenTelemetry integration puts on its spans.
+- With `--count-from spans`, a warning names each service that reports tokens only in metrics and
+  is therefore left out, and spans are checked against metrics as in `auto`: a sampled service was
+  silently too low.
+
+### Fixed
+
+- A gateway's record that names no provider (LiteLLM's) was counted next to its caller's when
+  trace context between the two was lost. The response ID now joins them.
+- Cached tokens of calls through a gateway whose span has no attribute for them (LiteLLM's) were
+  priced as plain input: for Claude, cache reads at 10 to 40 times their price. They are now taken
+  from the calling span when both report the same input. When the totals agree but it is not known
+  which call the cached tokens belong to, a warning says so. Before 0.1.7 calls through LiteLLM were
+  unpriced, with a warning; 0.1.7 priced their cached tokens too high without one.
+- Writes to Anthropic's 1-hour cache that the Anthropic SDK's own tracing reports
+  (`anthropic.usage.cache_creation.ephemeral_1h_input_tokens`) are priced at the 1-hour rate, not
+  the 5-minute one.
+
 ## [0.1.7] - 2026-12-21
 
 ### Added

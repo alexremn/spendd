@@ -13,7 +13,7 @@ No proxy in the request path, no SDK, no server, no database.
 
 > **Status: early (0.x).** Tested on synthetic fixtures, fuzzed and reviewed, and checked against
 > two real bills. OpenRouter: `spendd reconcile` matched every row, and every call's price matched
-> OpenRouter's own charge. Anthropic: in the [validation lab](lab/PLAN.md), six services sent
+> OpenRouter's own charge. Anthropic: in a [validation lab](docs/VALIDATION.md), six services sent
 > synthetic traffic, and the bill's daily totals for each model matched our own record of the
 > calls. Counting from spans, `spendd` matched that record for the five services that exported all
 > their spans. The sixth kept only 10% of its traces, so its cost came out far too low; `spendd`
@@ -55,7 +55,7 @@ Download the archive for your platform from the
 arm64 as `.tar.gz`, windows/amd64 as `.zip` — with `checksums.txt`, then verify and unpack:
 
 ```sh
-VERSION=0.1.7   # the release you downloaded
+VERSION=0.1.8   # the release you downloaded
 sha256sum --ignore-missing -c checksums.txt   # macOS: shasum -a 256 --ignore-missing -c checksums.txt
 tar -xzf spendd_${VERSION}_linux_amd64.tar.gz
 ./spendd --version
@@ -159,7 +159,8 @@ requests are counted and reported.
 Pinned to `open-telemetry/semantic-conventions-genai` @ `e6658f14` (`gen-ai-dev/1.42.0-dev`,
 Development status). The pin is printed by `spendd version` and recorded in every JSON output.
 Deprecated names (`gen_ai.system`, `gen_ai.usage.prompt_tokens`, `gen_ai.usage.completion_tokens`,
-`gen_ai.usage.cache_creation.input_tokens`, the `gen_ai.client.token.usage` histogram, the
+`gen_ai.usage.cache_creation.input_tokens`, OpenLLMetry's `gen_ai.usage.cache_read_input_tokens`
+and `gen_ai.usage.cache_creation_input_tokens`, the `gen_ai.client.token.usage` histogram, the
 `deployment.environment` resource attribute) are accepted.
 
 **Prompt and completion content is never stored or printed.** Only the values of an allowlist of
@@ -179,7 +180,11 @@ Double counting is the usual way these numbers go wrong, so every exclusion is c
 - The innermost span is the call: agent, workflow, framework and caller spans that wrap it are
   skipped. An agent span with nothing beneath it is counted — it is the only record.
 - The outermost service is charged: when your app calls an instrumented gateway, the row has the
-  gateway's provider and model — the accurate ones — and your app's service and team.
+  gateway's provider and model — the accurate ones — and your app's service and team. Cache
+  counts the gateway's span lacks (LiteLLM's does) are taken from your app's span of the same
+  call. If your app is not instrumented, a gateway's cached tokens can only be priced as plain
+  input. LiteLLM's calls are then unpriced instead, because its span names no provider (with its
+  default OpenTelemetry integration).
 - Two calls reporting the same `gen_ai.response.id` count once.
 - Application retries that each got a response **are** counted — they were billed.
 - Spans *or* metrics per service, never both — also when the two pipelines label the service
@@ -257,14 +262,20 @@ models:
 The latest entry effective on or before the day of usage wins. An undated entry in your file
 replaces every embedded entry for that provider and model; a dated one replaces only the embedded
 entry with the same `effective_from`. A rate your entry leaves out is not taken from the embedded
-one: those tokens are reported as unpriced. A model without its own entry is priced from the same name
-without a trailing date snapshot (`-20250929`, `-2025-08-07`, Vertex `@20250929`), with a warning.
+one: those tokens are reported as unpriced. The same goes for `long_context_over`, the prompt size
+in tokens above which `spendd` warns that the price is too low: without it there is no warning. A
+model without its own entry is priced from the same name without a trailing date snapshot
+(`-20250929`, `-2025-08-07`, Vertex `@20250929`), with a warning.
 A table needs at least one model and a version; rates above 10,000 USD per 1M tokens, YAML aliases
 and a second YAML document are refused. Costs are exact decimals, not floats.
-Known simplifications (cache TTL, long-context and batch tiers) are listed at the top of the table;
-`reconcile` is how you find out whether they matter for you. Only first-party `anthropic` and
+Known simplifications (cache TTL, long-context and batch tiers) are listed at the top of the table.
+Claude Haiku 5.5 and most OpenAI models cost more for long prompts: `spendd` uses the lower price
+and, when it counts from spans, warns with the number of such calls; `reconcile` is how you find
+out whether they matter for you. Only first-party `anthropic` and
 `openai` prices are embedded: the same models served through Bedrock, Vertex AI or Azure report
-another provider and are unpriced until you add them with `--prices`.
+another provider and are unpriced until you add them with `--prices`. So does Strands Agents, which
+names itself (`strands-agents`) as the provider: add entries under that name, unless the model
+SDK's own tracing is on, in which case its spans are counted.
 
 ## Reconciling against the bill
 

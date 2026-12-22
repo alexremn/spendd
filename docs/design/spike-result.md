@@ -4,7 +4,8 @@
 stateless *reconciled AI cost statement* CLI — OTel in, FOCUS-shaped and CI-friendly out — and
 make `spendd diff` (budgets as code) the next feature. Do not position it on "proxy-less
 ingestion" or "reconciliation" alone; both exist. Before more code, run it on real telemetry from
-two or three teams: everything below was proven on synthetic fixtures only.
+two or three teams: when this was written, everything below was proven on synthetic fixtures only.
+What has been checked since is under [Known limits](#known-limits-of-the-spike).
 
 ## What exists
 
@@ -104,9 +105,12 @@ counting, reconciliation, and a CI gate — in something that runs without a ser
 ## Known limits of the spike
 
 - Checked against two real bills: OpenRouter's, and Anthropic's for three days of lab traffic from
-  six instrumented services ([VALIDATION.md](../VALIDATION.md)), where span-derived cost met the go
-  criterion. Not yet run on a production trace.
-- The embedded price table was read from vendor pricing pages (last on 2026-12-06) and has no
+  six instrumented services ([VALIDATION.md](../VALIDATION.md)), where span-derived cost met the
+  first go criterion, for the sampled service only because spendd explained the gap. The second is
+  met in part: some libraries leave out the response ID, the provider, cache counts or token
+  metrics. Several libraries needed special handling (LiteLLM, OpenLLMetry), which is the first
+  no-go condition in a mild form. Not yet run on a production trace.
+- The embedded price table was read from vendor pricing pages (last on 2026-12-22) and has no
   history. Since 2026-12-09 a weekly `make prices-check` compares it with LiteLLM's price list;
   it reports disagreements and does not edit the table.
 - OTLP/gRPC is not supported; use OTLP/HTTP or the Collector file exporter.
