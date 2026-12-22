@@ -1,7 +1,6 @@
 # spendd
 
 [![release](https://img.shields.io/github/v/release/alexremn/spendd?sort=semver&color=blue)](https://github.com/alexremn/spendd/releases)
-[![CI](https://github.com/alexremn/spendd/actions/workflows/ci.yml/badge.svg)](https://github.com/alexremn/spendd/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/alexremn/spendd.svg)](https://pkg.go.dev/github.com/alexremn/spendd)
 [![License](https://img.shields.io/github/license/alexremn/spendd)](LICENSE)
 
