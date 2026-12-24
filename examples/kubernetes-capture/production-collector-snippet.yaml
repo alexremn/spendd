@@ -1,0 +1,25 @@
+# Merge into the config of the Collector your services already send to.
+# The new pipelines receive a copy; your existing pipelines stay as they are.
+# They must not sample: no probabilistic or tail sampling processor here or in front of them.
+processors:
+  # Keep this processor: without it, a full queue makes your Collector refuse requests.
+  # Small batches, because spans can hold long prompts and a batch over 50 MB is dropped.
+  batch/spendd: {timeout: 1s, send_batch_size: 64, send_batch_max_size: 64}
+exporters:
+  otlphttp/spendd:            # newer Collectors log that this name is deprecated; older ones know no other
+    endpoint: http://spendd-capture.NAMESPACE.svc.cluster.local:4318
+    timeout: 5s
+    retry_on_failure: {enabled: true, max_elapsed_time: 5m}              # covers a restart of the capture
+    sending_queue: {enabled: true, sizer: bytes, queue_size: 50000000}   # 50 MB for traces and 50 MB for metrics; when full, the copy is dropped
+service:
+  pipelines:
+    # If teams.yaml matches on attributes your Collector adds (k8sattributes, resource), list those
+    # processors before batch/spendd.
+    traces/spendd:
+      receivers: [otlp]
+      processors: [batch/spendd]
+      exporters: [otlphttp/spendd]
+    metrics/spendd:
+      receivers: [otlp]
+      processors: [batch/spendd]
+      exporters: [otlphttp/spendd]

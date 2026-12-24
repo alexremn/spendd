@@ -27,6 +27,7 @@ make fmt FILES="a.go dir/" # gofmt your own files only
 make golden-update         # regenerate golden files after an intended output change
 make fuzz                  # fuzz the OTLP decoders (FUZZTIME=30s per target)
 make demo                  # the 2-minute demo on fixture data
+make example-check         # the Kubernetes capture example against the fixtures
 make lab-test              # free: the validation lab's tests and config checks, no key
 make prices-check          # the price table against LiteLLM's price list (needs network)
 make build                 # ./bin/spendd for this machine
