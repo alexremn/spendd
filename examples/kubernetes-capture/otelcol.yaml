@@ -4,7 +4,6 @@ receivers:
     protocols:
       # Prompts still count here: the default limit of 20 MiB refuses a batch with a few long ones.
       http: {endpoint: 0.0.0.0:4318, max_request_body_size: 67108864}
-      grpc: {endpoint: 0.0.0.0:4317}
 
 processors:
   # Only the services listed in SERVICES (k8s.yaml).
@@ -21,13 +20,14 @@ processors:
     trace_conditions:
       - IsString(spanevent.name)
   # An allowlist: the attributes spendd reads. The rest of a resource or metric point is replaced by
-  # a hash of all its attributes, because they are what tells two counters or two instances apart.
+  # a salted hash of all its attributes, because they are what tells two counters or two instances
+  # apart. The salt must not change during a capture: a counter would look like a new one.
   transform/strip:
     error_mode: propagate
     trace_statements:
       - context: resource      # its own group: in a shared one it runs once per span or point and hashes the hash
         statements:
-          - set(resource.attributes["spendd.resource"], SHA256(String(resource.attributes)))
+          - set(resource.attributes["spendd.resource"], SHA256(Concat(["${env:SALT}", String(resource.attributes)], "")))
           - keep_matching_keys(resource.attributes, "^(service\\.(name|namespace)|k8s\\.namespace\\.name|deployment\\.environment(\\.name)?|spendd\\.resource)$")
       - context: scope
         statements:
@@ -42,7 +42,7 @@ processors:
     metric_statements:
       - context: resource
         statements:
-          - set(resource.attributes["spendd.resource"], SHA256(String(resource.attributes)))
+          - set(resource.attributes["spendd.resource"], SHA256(Concat(["${env:SALT}", String(resource.attributes)], "")))
           - keep_matching_keys(resource.attributes, "^(service\\.(name|namespace)|k8s\\.namespace\\.name|deployment\\.environment(\\.name)?|spendd\\.resource)$")
       - context: scope
         statements:
@@ -52,7 +52,7 @@ processors:
           - set(metric.description, "")
       - context: datapoint
         statements:
-          - set(datapoint.attributes["spendd.series"], SHA256(String(datapoint.attributes)))
+          - set(datapoint.attributes["spendd.series"], SHA256(Concat(["${env:SALT}", String(datapoint.attributes)], "")))
           - keep_matching_keys(datapoint.attributes, "^(gen_ai\\.(operation\\.name|provider\\.name|system|request\\.model|response\\.model|token\\.type)|spendd\\.series)$")
           - set(datapoint.exemplars, nil)
 

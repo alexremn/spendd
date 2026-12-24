@@ -23,6 +23,7 @@ image=$(sed -n 's/^ *image: \(otel[^ ]*\).*/\1/p' "$E/k8s.yaml")
 docker network create "$N" >/dev/null
 docker run -d --name "$N-capture" --network "$N" --user 10001:10001 --read-only --memory 1g \
 	--network-alias spendd-capture.test.svc.cluster.local \
+	-e SALT=example-check \
 	-e SERVICES='checkout-api|lab-notebook|search-ranker|support-bot|support-digest|search-api|llm-gateway|metered-gateway|chat-assistant|long-prompts' \
 	-v "$E/otelcol.yaml":/conf/otelcol.yaml:ro -v "$tmp/data":/data \
 	"$image" --config=/conf/otelcol.yaml >/dev/null

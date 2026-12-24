@@ -1,4 +1,4 @@
-# One capture Collector. Create the ConfigMap spendd-capture from otelcol.yaml first (README.md).
+# One capture Collector. Create the ConfigMap and the Secret spendd-capture first (README.md).
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata: {name: spendd-capture}
@@ -25,7 +25,8 @@ spec:
           env:
             # service.name of every service that calls an LLM, and of the gateway if there is one
             - {name: SERVICES, value: "checkout-api|support-bot|llm-gateway"}
-          ports: [{containerPort: 4317}, {containerPort: 4318}]
+            - {name: SALT, valueFrom: {secretKeyRef: {name: spendd-capture, key: salt}}}
+          ports: [{containerPort: 4318}]
           readinessProbe: {tcpSocket: {port: 4318}, periodSeconds: 2}
           resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 1Gi}}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
@@ -45,4 +46,4 @@ kind: Service
 metadata: {name: spendd-capture}
 spec:
   selector: {app: spendd-capture}
-  ports: [{name: grpc, port: 4317}, {name: http, port: 4318}]
+  ports: [{name: http, port: 4318}]

@@ -13,8 +13,8 @@ exporters:
     sending_queue: {enabled: true, sizer: bytes, queue_size: 50000000}   # 50 MB for traces and 50 MB for metrics; when full, the copy is dropped
 service:
   pipelines:
-    # If teams.yaml matches on attributes your Collector adds (k8sattributes, resource), list those
-    # processors before batch/spendd.
+    # List your own processors before batch/spendd if they redact content, or if they add attributes
+    # that teams.yaml matches on (k8sattributes, resource).
     traces/spendd:
       receivers: [otlp]
       processors: [batch/spendd]

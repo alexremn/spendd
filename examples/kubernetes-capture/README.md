@@ -28,6 +28,7 @@ is a regular expression.
 cd examples/kubernetes-capture
 NS=observability   # your namespace
 kubectl -n $NS create configmap spendd-capture --from-file=otelcol.yaml
+kubectl -n $NS create secret generic spendd-capture --from-literal=salt="$(openssl rand -hex 32)"
 kubectl -n $NS apply -f k8s.yaml
 kubectl -n $NS rollout status deploy/spendd-capture
 ```
@@ -67,7 +68,7 @@ Remove the snippet from your Collector first. Then, which also deletes the captu
 
 ```sh
 kubectl -n $NS delete -f k8s.yaml
-kubectl -n $NS delete configmap spendd-capture
+kubectl -n $NS delete configmap,secret spendd-capture
 ```
 
 ## What is stored, and what is not
@@ -78,10 +79,13 @@ kubectl -n $NS delete configmap spendd-capture
 - Dropped before anything is written: every other attribute, span names, events, links, status
   messages, trace state, metric descriptions and exemplars. Prompts and completions are in these.
 - For each resource and metric point, a SHA-256 hash of all its attributes is kept instead, so that
-  `spendd` can still tell two instances or two counters apart.
+  `spendd` can still tell two instances or two counters apart. The hash is salted with the Secret, so
+  that a value such as an IP address cannot be found by trying them all.
 - The copy itself still holds whatever your services send, and it travels to the capture as plain
-  HTTP inside the cluster. The capture has no authentication: anything that can reach the Service
-  can add usage to your result.
+  HTTP inside the cluster. If your Collector redacts content, list those processors in the new
+  pipelines too.
+- The capture has no authentication: anything that can reach the Service can add usage to your
+  result. Restrict it with a NetworkPolicy if that matters in your cluster.
 
 ## Limits
 
