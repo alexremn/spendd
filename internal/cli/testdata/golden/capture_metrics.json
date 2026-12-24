@@ -1,0 +1,104 @@
+{
+  "schema_version": "spendd/v1alpha1",
+  "kind": "analysis",
+  "semconv": {
+    "repository": "https://github.com/open-telemetry/semantic-conventions-genai",
+    "ref": "e6658f14c9d9ea0760825f029cb82e7673f48fab",
+    "schema_url": "https://opentelemetry.io/schemas/gen-ai-dev/1.42.0-dev",
+    "stability": "development",
+    "deprecated_names_accepted": [
+      "gen_ai.system",
+      "gen_ai.usage.prompt_tokens",
+      "gen_ai.usage.completion_tokens",
+      "gen_ai.usage.cache_creation.input_tokens",
+      "gen_ai.usage.cache_read_input_tokens",
+      "gen_ai.usage.cache_creation_input_tokens",
+      "deployment.environment",
+      "gen_ai.client.token.usage"
+    ]
+  },
+  "pricing": {
+    "table_version": "2026-12-22",
+    "currency": "USD",
+    "unit": "per_1m_tokens"
+  },
+  "window": {
+    "start": "2026-11-12T00:01:00Z",
+    "end": "2026-11-12T00:02:00Z"
+  },
+  "totals": {
+    "tokens": 1001,
+    "cost_usd": "0.002002",
+    "unpriced_tokens": 0,
+    "unassigned_cost_usd": "0.002002"
+  },
+  "counting": {
+    "spans_seen": 0,
+    "usage_spans": 0,
+    "spans_counted": 0,
+    "duplicate_spans": 0,
+    "aggregate_spans": 0,
+    "wrapper_spans": 0,
+    "downstream_spans": 0,
+    "duplicate_responses": 0,
+    "spans_not_selected": 0,
+    "invalid_spans": 0,
+    "deprecated_spans": 0,
+    "points_seen": 6,
+    "points_counted": 6,
+    "duplicate_points": 0,
+    "points_not_selected": 0,
+    "invalid_points": 0,
+    "deprecated_points": 6,
+    "exclusive_totals": 0,
+    "log_payloads": 0,
+    "unknown_payloads": 0,
+    "rejected_requests": 0,
+    "truncated_requests": 0,
+    "empty_files": 0
+  },
+  "cost_check": {
+    "calls": 0,
+    "differing_calls": 0,
+    "unpriced_calls": 0,
+    "reported_cost_usd": "0",
+    "priced_cost_usd": "0"
+  },
+  "rows": [
+    {
+      "day": "2026-11-12",
+      "team": "(unassigned)",
+      "unassigned": true,
+      "service": "NOT-CAPTURED-service",
+      "service_namespace": "",
+      "k8s_namespace": "",
+      "environment": "prod",
+      "provider": "anthropic",
+      "model": "claude-sonnet-5-5",
+      "token_type": "input",
+      "tokens": 1,
+      "cost_usd": "0.000002",
+      "unpriced": false,
+      "price_ref": "anthropic/claude-sonnet-5-5",
+      "signal": "metrics"
+    },
+    {
+      "day": "2026-11-12",
+      "team": "(unassigned)",
+      "unassigned": true,
+      "service": "metered-gateway",
+      "service_namespace": "",
+      "k8s_namespace": "",
+      "environment": "prod",
+      "provider": "anthropic",
+      "model": "claude-sonnet-5-5",
+      "token_type": "input",
+      "tokens": 1000,
+      "cost_usd": "0.002",
+      "unpriced": false,
+      "price_ref": "anthropic/claude-sonnet-5-5",
+      "signal": "metrics"
+    }
+  ],
+  "warnings": []
+}

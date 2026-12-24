@@ -29,7 +29,7 @@ DOCKER := docker run --rm \
 	-e GOFLAGS=-buildvcs=false \
 	$(GO_IMAGE)
 
-.PHONY: build test cover fmt fmt-check vet lint lint-ci vuln prices-check check golden-update tidy demo fuzz dist image image-check clean
+.PHONY: build test cover fmt fmt-check vet lint lint-ci vuln prices-check check golden-update tidy demo example-check fuzz dist image image-check clean
 
 build: ## cross-compile a static binary for this host into bin/spendd
 	$(DOCKER) env CGO_ENABLED=0 GOOS=$(HOST_OS) GOARCH=$(HOST_ARCH) \
@@ -77,6 +77,9 @@ tidy:
 
 demo: ## the 2-minute demo on fixture data
 	$(DOCKER) sh scripts/demo.sh
+
+example-check: ## run examples/kubernetes-capture in Docker against the fixtures
+	GO_IMAGE=$(GO_IMAGE) sh scripts/example-check.sh
 
 # Release archives + checksums.txt in dist/, byte-for-byte reproducible for a given commit and
 # VERSION (sorted entries, fixed mtime/owner/mode, gzip -n). tar and gzip run as separate steps,

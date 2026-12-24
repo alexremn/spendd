@@ -1,0 +1,48 @@
+# One capture Collector. Create the ConfigMap spendd-capture from otelcol.yaml first (README.md).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: spendd-capture}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 20Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: spendd-capture, labels: {app: spendd-capture}}
+spec:
+  replicas: 1                       # one writer, one file
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: spendd-capture}}
+  template:
+    metadata: {labels: {app: spendd-capture}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: otelcol
+          image: otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea
+          args: [--config=/conf/otelcol.yaml]
+          env:
+            # service.name of every service that calls an LLM, and of the gateway if there is one
+            - {name: SERVICES, value: "checkout-api|support-bot|llm-gateway"}
+          ports: [{containerPort: 4317}, {containerPort: 4318}]
+          readinessProbe: {tcpSocket: {port: 4318}, periodSeconds: 2}
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 1Gi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: data, mountPath: /data}, {name: conf, mountPath: /conf}]
+        - name: files               # the Collector image has no shell; this one reads the file out
+          image: busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
+          command: [sh, -c, "trap exit TERM; while :; do sleep 3600 & wait; done"]
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 128Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: data, mountPath: /data, readOnly: true}]
+      volumes:
+        - {name: data, persistentVolumeClaim: {claimName: spendd-capture}}
+        - {name: conf, configMap: {name: spendd-capture}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: spendd-capture}
+spec:
+  selector: {app: spendd-capture}
+  ports: [{name: grpc, port: 4317}, {name: http, port: 4318}]

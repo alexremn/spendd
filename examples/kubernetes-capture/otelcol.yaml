@@ -1,0 +1,74 @@
+# The capture Collector: keeps token counts and names, drops everything else before it reaches disk.
+receivers:
+  otlp:
+    protocols:
+      # Prompts still count here: the default limit of 20 MiB refuses a batch with a few long ones.
+      http: {endpoint: 0.0.0.0:4318, max_request_body_size: 67108864}
+      grpc: {endpoint: 0.0.0.0:4317}
+
+processors:
+  # Only the services listed in SERVICES (k8s.yaml).
+  filter/services:
+    error_mode: propagate
+    trace_conditions:
+      - not IsMatch(resource.attributes["service.name"], "^(${env:SERVICES})$")
+    metric_conditions:
+      - not IsMatch(resource.attributes["service.name"], "^(${env:SERVICES})$")
+      - not IsMatch(metric.name, "^gen_ai\\.client\\.")
+  # Prompts and completions can also sit in span events.
+  filter/events:
+    error_mode: propagate
+    trace_conditions:
+      - IsString(spanevent.name)
+  # An allowlist: the attributes spendd reads. The rest of a resource or metric point is replaced by
+  # a hash of all its attributes, because they are what tells two counters or two instances apart.
+  transform/strip:
+    error_mode: propagate
+    trace_statements:
+      - context: resource      # its own group: in a shared one it runs once per span or point and hashes the hash
+        statements:
+          - set(resource.attributes["spendd.resource"], SHA256(String(resource.attributes)))
+          - keep_matching_keys(resource.attributes, "^(service\\.(name|namespace)|k8s\\.namespace\\.name|deployment\\.environment(\\.name)?|spendd\\.resource)$")
+      - context: scope
+        statements:
+          - keep_keys(scope.attributes, [])
+      - context: span
+        statements:
+          - keep_matching_keys(span.attributes, "^(gen_ai\\.(operation\\.name|provider\\.name|system|request\\.model|response\\.(model|id)|usage\\..*|cost\\.(input|output)_cost)|anthropic\\.usage\\..*)$")
+          - set(span.name, "span")
+          - set(span.status.message, "")
+          - set(span.trace_state, "")
+          - set(span.links, nil)
+    metric_statements:
+      - context: resource
+        statements:
+          - set(resource.attributes["spendd.resource"], SHA256(String(resource.attributes)))
+          - keep_matching_keys(resource.attributes, "^(service\\.(name|namespace)|k8s\\.namespace\\.name|deployment\\.environment(\\.name)?|spendd\\.resource)$")
+      - context: scope
+        statements:
+          - keep_keys(scope.attributes, [])
+      - context: metric
+        statements:
+          - set(metric.description, "")
+      - context: datapoint
+        statements:
+          - set(datapoint.attributes["spendd.series"], SHA256(String(datapoint.attributes)))
+          - keep_matching_keys(datapoint.attributes, "^(gen_ai\\.(operation\\.name|provider\\.name|system|request\\.model|response\\.model|token\\.type)|spendd\\.series)$")
+          - set(datapoint.exemplars, nil)
+
+exporters:
+  file/spendd:
+    path: /data/genai.jsonl
+    format: json
+    append: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [filter/services, filter/events, transform/strip]
+      exporters: [file/spendd]
+    metrics:
+      receivers: [otlp]
+      processors: [filter/services, transform/strip]
+      exporters: [file/spendd]

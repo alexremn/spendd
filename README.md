@@ -141,6 +141,10 @@ file may be up to 16 MiB decoded. A request cut off at the end of a file that is
 written is skipped with an `INCOMPLETE` warning, and empty files are skipped with a warning; it is
 an error only when no file holds a request.
 
+That file holds everything your services send, prompts included if they record them. To capture from
+a Kubernetes cluster without storing any, see
+[examples/kubernetes-capture](examples/kubernetes-capture/README.md).
+
 **HTTP** — a bounded capture, not a daemon:
 
 ```sh

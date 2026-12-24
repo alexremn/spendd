@@ -24,6 +24,7 @@ jobs:
       - run: make vuln
       - run: make build
       - run: make demo
+      - run: make example-check
 
   # Free: builds the lab's driver and tools images, runs their tests and validates the compose
   # and Collector configs. No key is needed and no model is called.

@@ -1,0 +1,10 @@
+TEAM          SERVICE               MODEL              TOKEN TYPE  TOKENS  COST (USD)
+(unassigned)  NOT-CAPTURED-service  claude-sonnet-5-5  input            1      0.0000
+(unassigned)  metered-gateway       claude-sonnet-5-5  input        1,000      0.0020
+TOTAL                                                               1,001      0.0020
+
+Window:     2026-11-12T00:01:00Z .. 2026-11-12T00:02:00Z (UTC)
+Unassigned: $0.0020 (100.0%) matched no team
+Counted:    6 metric points counted · 6 records used deprecated names
+Semconv:    https://opentelemetry.io/schemas/gen-ai-dev/1.42.0-dev @ e6658f14c9d9
+Prices:     table 2026-12-22, USD list prices
