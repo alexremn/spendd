@@ -354,6 +354,14 @@ trace must be in the same run to be related to each other; the bill is joined by
 (case-insensitive, otherwise exact);
 OTLP/gRPC is not supported (use OTLP/HTTP or the Collector file exporter).
 
+## For teams
+
+`spendd` is free and open source, and it stays that way. If you would like help with it, its author
+offers a fixed-price AI spend audit through DoneRight: spend by team, service and model, reconciled
+against your provider bill, with the likely causes of the unattributed gap. `spendd` is early, so
+the first audits cost less, in return for permission to publish anonymised numbers from them.
+See [spendd for teams](https://doneright.dev/for-teams/spendd/).
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
